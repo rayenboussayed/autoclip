@@ -193,6 +193,10 @@ same pipeline as a local file:
   `@social`, `@video` and `@all`; name families or groups directly in allow/deny (there is no `groups` file key).
 * **Playlists:** a URL whose shape names a list (channel/playlist/album) downloads every entry up to 50; a watch URL stays
   single. Metadata sidecars (`.info.json`, thumbnail, description) are always written next to the original.
+* **Security:** only `http(s)` URLs with a host are accepted for downloads; `file:`, `ftp:` and similar schemes are refused
+  before yt-dlp runs. A cookies file must be a readable regular file; browser names (`chrome`, `firefox`, ...) are still
+  accepted. Server `OUTPUT_DIR`/`CACHE_DIR` values must be absolute paths without `..` components, and a user config cannot
+  override `input` or `output_dir`.
 * **Subtitles:** the video's original track is downloaded (a manual track is preferred; automatic captions are used
   when there is no manual one). A downloaded subtitle is used when it exists. A sidecar transcript (`<video-stem>.json`
   preferred over `<video-stem>.srt`) next to the video always wins.
