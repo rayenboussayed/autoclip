@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import logging
+import os
 import random
 import re
 import shutil
@@ -17,7 +18,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from ..config import Config, DownloadCfg, parse
+from ..config import Config, DownloadCfg, is_url, parse
 from ..derive.constants import (
     COOKIE_BROWSERS,
     DOWNLOAD_FORMAT_CANDIDATES,
@@ -204,7 +205,8 @@ class Downloader:
     # ------------------------------------------------------------------ policy
 
     def platform(self, url: str) -> str:
-        """The canonical extractor family of a URL (offline: no request is made)."""
+        """The canonical extractor family of an http(s) URL (offline: no request is made)."""
+        self._require_url(url)
         return identify(url)
 
     def permitted(self, family: str) -> bool:
@@ -323,11 +325,18 @@ class Downloader:
         time.sleep(random.uniform(min_seconds, max_seconds))  # noqa: S311 - jitter, not a secret
 
     def _require(self, url: str) -> str:
-        """The family of ``url``; raises before any request when the policy blocks it."""
+        """The family of ``url``; raises before any request when the URL or policy blocks it."""
+        self._require_url(url)
         family = self.platform(url)
         if not self.permitted(family):
             raise DownloadError(self.describe(url))
         return family
+
+    @staticmethod
+    def _require_url(url: str) -> None:
+        """Download URLs are network resources: only http(s) with a host is accepted."""
+        if not isinstance(url, str) or not is_url(url):
+            raise DownloadError(f"unsupported download URL: {url!r}")
 
     def _one_entry(self, entry: dict[str, Any], parent: str, parent_settings: DownloadCfg) -> list[Downloaded]:
         """Extract, choose, download (or reuse) one playlist entry."""
@@ -662,6 +671,8 @@ class Downloader:
             return entry
         if url is None:
             raise DownloadError("a playlist entry has no URL")
+        if not is_url(url):
+            raise DownloadError(f"unsupported download URL: {url!r}")
         item = copy.deepcopy(entry)
         item["_type"] = "url" if item.get("_type") in (None, "video") else item["_type"]
         item["url"] = url
@@ -713,6 +724,9 @@ class Downloader:
             if settings.cookies in COOKIE_BROWSERS:
                 params["cookiesfrombrowser"] = (settings.cookies, None, None, None)
             else:
+                cookie_path = Path(settings.cookies)
+                if not cookie_path.is_file() or not os.access(cookie_path, os.R_OK):
+                    raise DownloadError(f"cookies file is not readable: {settings.cookies}")
                 params["cookiefile"] = settings.cookies
         return params
 

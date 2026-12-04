@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
-import sys
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
@@ -12,7 +10,7 @@ from typing import Protocol
 
 from ..core.config import Config, FileConfig, JsonValue, RuntimeOverrides, parse
 from ..core.events import Progress
-from ..core.process import pipeline_command
+from ..core.process import start_pipeline
 from .config import get_settings
 from .progress import progress_manager
 from .schemas import JobState
@@ -154,22 +152,13 @@ def run_job(job: Job, cancel_event: _CancelEvent | None = None) -> None:
             encoding="utf-8",
         )
 
-        # launch subprocess with NDJSON events; the output folder is a runtime override, not a file key
-        cmd = [*pipeline_command(config_path), "--output-dir", str(job.output_dir), "--events", "jsonl"]
-        env = dict(os.environ)
-        if not getattr(sys, "frozen", False):
-            project_root = Path(__file__).resolve().parents[2]
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(project_root), env.get("PYTHONPATH", "")]))
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(config_path.parent),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=os.name != "nt",
+        # Launch the worker through the shared helper so desktop and server builds stay identical.
+        # The output folder and NDJSON event stream are runtime overrides, not file config keys.
+        proc = start_pipeline(
+            config_path,
+            output_dir=job.output_dir,
+            events="jsonl",
+            close_stdin=True,
         )
         job.process = proc
         cancelled = False

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -115,6 +115,16 @@ def probe(path: Path) -> MediaInfo:
         raise AutoclipError(f"cannot read '{path.name}': {e}") from e
 
 
+def read_pcm_chunks(stream: Any, chunk_size: int) -> Iterator[bytes]:
+    """Yield fixed-size-ish chunks from an ffmpeg PCM pipe without buffering the whole stream.
+
+    ``chunk_size`` is a *maximum* read size; the final chunk may be shorter.  Keeping this in one
+    place avoids two near-identical read loops in the audio analyzers.
+    """
+    while data := stream.read(chunk_size):
+        yield data
+
+
 @traced("analyse_audio_energy")
 def frame_energy_db(path: Path) -> F32:
     """RMS level (dB) of every 0.5 s of the file, streamed so memory stays flat.
@@ -141,7 +151,7 @@ def _frame_energy_db(path: Path) -> F32:
     with tempfile.TemporaryFile() as serr:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=serr, env=env) as proc:
             assert proc.stdout is not None
-            while data := proc.stdout.read(n * 2 * 240):  # ~2 minutes per chunk
+            for data in read_pcm_chunks(proc.stdout, n * 2 * 240):  # ~2 minutes per chunk
                 buf = leftover + data
                 usable = len(buf) // (2 * n) * (2 * n)
                 x = np.frombuffer(buf[:usable], dtype=np.int16).astype(np.float32) / 32768.0

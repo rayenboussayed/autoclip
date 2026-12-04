@@ -18,7 +18,7 @@ from .derive.constants import (
 )
 from .events import CancelToken
 from .log import traced
-from .media import FRAME, SR, external_env, ffmpeg_exe
+from .media import FRAME, SR, external_env, ffmpeg_exe, read_pcm_chunks
 from .models import MediaInfo
 
 F32 = np.ndarray[Any, np.dtype[np.float32]]
@@ -82,7 +82,7 @@ def scan_audio(
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr, env=external_env(), bufsize=0)
         try:
             assert proc.stdout is not None
-            while data := proc.stdout.read(64 * 1024):
+            for data in read_pcm_chunks(proc.stdout, 64 * 1024):
                 if cancel is not None:
                     cancel.check()
                 buf = left + data

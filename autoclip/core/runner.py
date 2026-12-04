@@ -196,6 +196,28 @@ def render_all(
         for future in running:
             future.cancel()
         return
+    finished = _run_retry_queue(
+        retry=retry,
+        pending=pending,
+        report=report,
+        cancel=cancel,
+        total=total,
+        finished=finished,
+    )
+    with contextlib.suppress(Exception):
+        RESOURCES.adapt()
+
+
+def _run_retry_queue(
+    *,
+    retry: list[RenderJob],
+    pending: deque[RenderJob],
+    report: Reporter | None,
+    cancel: CancelToken | None,
+    total: int,
+    finished: int,
+) -> int:
+    """Run jobs that were popped but not completed, preserving cancellation and reporting."""
     for job in retry + list(pending):
         gc.collect()
         if cancel is not None and cancel.cancelled:
@@ -207,5 +229,4 @@ def render_all(
         finished += 1
         if report is not None:
             report("render", finished / total, f"clip {finished}/{total}")  # pragma: no cover
-    with contextlib.suppress(Exception):
-        RESOURCES.adapt()
+    return finished

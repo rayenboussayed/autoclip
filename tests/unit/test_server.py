@@ -592,7 +592,7 @@ def test_run_job_subprocess_path_completes(monkeypatch: pytest.MonkeyPatch, medi
     from autoclip.server.state import Job
 
     monkeypatch.delenv("AUTOCLIP_SERVER_INPROCESS", raising=False)
-    monkeypatch.setattr("autoclip.server.service.subprocess.Popen", lambda *a, **k: _FakeProcess())
+    monkeypatch.setattr("autoclip.server.service.start_pipeline", lambda *a, **k: _FakeProcess())
 
     upload = media.video
     out = tmp_path / "jobout-sub"
@@ -867,7 +867,7 @@ def _run_subprocess_job(
         if cancel_during:
             job.cancel_requested = True
 
-    monkeypatch.setattr("autoclip.server.service.subprocess.Popen", lambda *a, **k: _FakeProc(lines, rc, on_wait))
+    monkeypatch.setattr("autoclip.server.service.start_pipeline", lambda *a, **k: _FakeProc(lines, rc, on_wait))
     service.run_job(job)
     assert isinstance(job.state, JobState)
     return job
@@ -1432,6 +1432,19 @@ def test_docs_are_hidden_when_auth_is_enabled(monkeypatch: pytest.MonkeyPatch, t
         assert client.get("/docs", auth=("user", "pass")).status_code == 404
         assert client.get("/openapi.json", auth=("user", "pass")).status_code == 404
         assert client.get("/redoc", auth=("user", "pass")).status_code == 404
+
+
+def test_settings_reject_relative_or_traversing_directories(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from autoclip.server.config import Settings
+
+    monkeypatch.setenv("OUTPUT_DIR", "relative/out")
+    with pytest.raises(ValueError, match="absolute path"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+    monkeypatch.setenv("OUTPUT_DIR", "/tmp/out")
+    monkeypatch.setenv("CACHE_DIR", "/tmp/../tmp/cache")
+    with pytest.raises(ValueError, match="must not contain"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
 
 
 def test_settings_refuse_partial_auth(monkeypatch: pytest.MonkeyPatch) -> None:

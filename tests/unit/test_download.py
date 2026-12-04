@@ -544,6 +544,14 @@ def test_allowed_extractors_follow_the_allow_list(dl_factory: Any) -> None:
     assert everything.allowed_extractors == ["default", "end"]
 
 
+def test_security_rejects_non_http_download_urls(dl_factory: Any) -> None:
+    dl = dl_factory(download={})
+    with pytest.raises(DownloadError, match="unsupported download URL"):
+        dl._require("file:///tmp/secret")
+    with pytest.raises(DownloadError, match="unsupported download URL"):
+        dl.platform("ftp://example.com/video")
+
+
 def test_permitted_is_false_for_a_family_outside_the_allow_list(dl_factory: Any) -> None:
     dl = dl_factory(download={"platforms": {"allow": ["vimeo"]}})
     assert dl.permitted("vimeo")
@@ -698,8 +706,15 @@ def test_base_params_carry_cookies_and_runtime(dl_factory: Any) -> None:
     assert params["ffmpeg_location"] == ffmpeg_exe()
 
 
+def test_base_params_rejects_a_missing_cookie_file(dl_factory: Any, tmp_path: Path) -> None:
+    dl = dl_factory(download={"cookies": str(tmp_path / "missing-cookies.txt")})
+    with pytest.raises(DownloadError, match="cookies file is not readable"):
+        dl._base_params(dl._settings("youtube"))
+
+
 def test_base_params_single_playlist_and_cookie_file(dl_factory: Any, tmp_path: Path) -> None:
     cookie = tmp_path / "cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
     dl = dl_factory(download={"cookies": str(cookie)})
     params = dl._base_params(dl._settings("youtube"))
     assert params["cookiefile"] == str(cookie)

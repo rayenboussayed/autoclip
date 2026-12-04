@@ -31,15 +31,34 @@ def pipeline_command(config_path: Path) -> list[str]:
     return [sys.executable, "-m", "autoclip", str(config_path)]
 
 
-def start_pipeline(config_path: Path) -> subprocess.Popen[str]:
-    """Start the pipeline as a child process (its output is the log of the app)."""
+def start_pipeline(
+    config_path: Path,
+    *,
+    output_dir: Path | None = None,
+    events: str | None = None,
+    close_stdin: bool = False,
+) -> subprocess.Popen[str]:
+    """Start the pipeline as a child process.
+
+    ``output_dir`` and ``events`` are the server's runtime overrides.  The desktop app omits
+    them and reads the log from stdout, exactly as before.  ``close_stdin`` closes the child's
+    stdin, matching the server's previous behavior.
+    """
+    command = pipeline_command(config_path)
+    if output_dir is not None:
+        command = [*command, "--output-dir", str(output_dir)]
+    if events is not None:
+        command = [*command, "--events", events]
+
     env = dict(os.environ)
     if not getattr(sys, "frozen", False):
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(PROJECT_ROOT), env.get("PYTHONPATH", "")]))
+
     return subprocess.Popen(
-        pipeline_command(config_path),
+        command,
         cwd=str(config_path.parent),
         env=env,
+        stdin=subprocess.DEVNULL if close_stdin else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

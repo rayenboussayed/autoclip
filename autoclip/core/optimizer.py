@@ -26,7 +26,7 @@ from .errors import AutoclipError
 from .events import Cancelled, CancelToken
 from .io import read_json
 from .log import traced
-from .media import AUDIO_SR, FRAME, atomic_write_json, external_env, ffmpeg_exe, frame_energy_db, probe
+from .media import AUDIO_SR, FRAME, atomic_write_bytes, atomic_write_json, external_env, ffmpeg_exe, frame_energy_db, probe
 from .models import MediaInfo
 from .resources import RESOURCES
 from .speech import scan_audio
@@ -345,7 +345,8 @@ def assemble_optimized(
                     wav = _wav_path(work, index)
                     _write_enhanced_wav(src, source_start, source_end, RESOURCES.encoding_thread_budget(), cfg, wav)
                     _run(_segment_command(src, wav, interval, info, cfg, part), cancel=cancel)
-                os.replace(part, target)
+                atomic_write_bytes(target, part.read_bytes())
+                part.unlink(missing_ok=True)
                 done[index] = {
                     "index": index,
                     "source_start": interval[0],
@@ -447,7 +448,8 @@ def assemble_optimized(
         if rc != 0 or not tmp.exists():
             tmp.unlink(missing_ok=True)
             raise AutoclipError("cannot concatenate the optimized video chunks")
-    os.replace(tmp, target)
+    atomic_write_bytes(target, tmp.read_bytes())
+    tmp.unlink(missing_ok=True)
     for pattern in segment_root.glob("*.mp4"):
         pattern.unlink()
     shutil.rmtree(segment_root, ignore_errors=True)

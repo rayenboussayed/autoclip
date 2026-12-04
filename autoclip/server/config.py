@@ -5,7 +5,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -42,6 +42,19 @@ class Settings(BaseSettings):
     @property
     def auth_enabled(self) -> bool:
         return bool(self.auth_username and self.auth_password)
+
+    @field_validator("output_dir", "cache_dir", mode="before")
+    @classmethod
+    def _validate_directory(cls, value: object) -> object:
+        """Configured directories are resolved and must not contain traversal components."""
+        if value is None:
+            raise ValueError("directory must not be empty")
+        path = Path(str(value)).expanduser()
+        if not path.is_absolute():
+            raise ValueError("directory must be an absolute path")
+        if any(part == ".." for part in path.parts):
+            raise ValueError("directory must not contain '..'")
+        return path.resolve(strict=False)
 
     @model_validator(mode="after")
     def _auth_policy(self) -> Settings:
