@@ -149,6 +149,12 @@ def test_unique_name_duplicate() -> None:
 
 
 def test_window_drain_when_destroyed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("tkinter")
+    import os
+    import sys
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
+        pytest.skip("no display for a window")
     from autoclip.app.window import AutoclipApp
 
     app = AutoclipApp(tmp_path / "x.json")
@@ -270,6 +276,12 @@ def test_unique_name_no_conflict() -> None:
 
 
 def test_window_drain_exists_false2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("tkinter")
+    import os
+    import sys
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
+        pytest.skip("no display for a window")
     from autoclip.app.window import AutoclipApp
 
     app = AutoclipApp(tmp_path / "x.json")
