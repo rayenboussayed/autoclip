@@ -46,3 +46,4 @@ runs/
 .vscode/
 .DS_Store
 coverage.json
+.agent-swarm/
