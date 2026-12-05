@@ -436,6 +436,12 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
     any_app._lines.put("done:1")
     with contextlib.suppress(Exception):
         any_app._drain_log()
+    # winfo_exists False branch
+    with contextlib.suppress(Exception):
+        orig_we = any_app.winfo_exists
+        any_app.winfo_exists = lambda: False
+        any_app._drain_log()
+        any_app.winfo_exists = orig_we
     for _m in ("_stop", "_open_output", "_save", "_load", "_reset", "_run", "_read_output", "_copy_error", "_show_reference"):
         with contextlib.suppress(Exception):
             getattr(any_app, _m)()

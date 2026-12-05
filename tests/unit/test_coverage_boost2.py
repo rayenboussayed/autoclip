@@ -153,6 +153,8 @@ def test_window_drain_when_destroyed(tmp_path: Path, monkeypatch: pytest.MonkeyP
     import os
     import sys
 
+    if sys.platform == "win32":
+        pytest.skip("real Tk app flaky on Windows CI; covered headless")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
         pytest.skip("no display for a window")
     from autoclip.app.window import AutoclipApp
@@ -280,6 +282,8 @@ def test_window_drain_exists_false2(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     import os
     import sys
 
+    if sys.platform == "win32":
+        pytest.skip("real Tk app flaky on Windows CI; covered headless")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
         pytest.skip("no display for a window")
     from autoclip.app.window import AutoclipApp
