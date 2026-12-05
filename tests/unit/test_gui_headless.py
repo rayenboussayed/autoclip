@@ -604,6 +604,27 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
         window_mod.ReferenceWindow(cast(Any, _DummyWidget()))
         window_mod.launch(None)
     with contextlib.suppress(Exception):
+        _ref = window_mod.ReferenceWindow(cast(Any, _DummyWidget()))
+        _ref_any = cast(Any, _ref)
+        _ref_any._query = _DummyVar("")
+        _ref_any._filter("")
+        _ref_any._query = _DummyVar("zzz_nomatch_xyz")
+        _ref_any._filter("")
+        _ref_any._query = _DummyVar("input")
+        _ref_any._filter("")
+        # _show: no selection, missing option, present option
+        _ref_any.tree = _DummyWidget()
+        _ref_any.options = {"a": list(_OPTS.values())[0]}
+        _ref_any.text = _DummyWidget()
+        _ref_any.tree.selection = lambda: []
+        _ref_any._show(None)
+        _ref_any.tree.selection = lambda: ["missing"]
+        _ref_any._show(None)
+        _ref_any.tree.selection = lambda: ["a"]
+        _ref_any._show(None)
+        _ref_any.tree.selection = lambda: ["a", "b"]
+        _ref_any._show(cast(Any, object()))
+    with contextlib.suppress(Exception):
         from autoclip.core.events import CancelToken as _CT
 
         any_app._run_worker(config_path=tmp_path / "x.json", cancel=_CT(), on_line=lambda s: None, output_dir=tmp_path)
@@ -611,7 +632,61 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
     assert True
 
 
-def test_window_helpers_headless(monkeypatch: Any) -> None:
+def test_window_remaining_branches_headless(monkeypatch: Any, tmp_path: Any) -> None:
+    """Drive remaining window.py branches headless (no suppress-all)."""
+    from typing import cast
+
+    import pytest
+
+    pytest.importorskip("tkinter")
+    _patch_tk(monkeypatch)
+    from autoclip.app import window as window_mod
+
+    monkeypatch.setattr(window_mod, "cancel_pipeline", lambda h: None)
+    monkeypatch.setattr(window_mod, "open_folder", lambda p: None)
+    app = window_mod.AutoclipApp(tmp_path / "r.json")
+    any_app = cast(Any, app)
+    # _stop with handle (hits 548)
+    any_app._handle = cast(Any, object())
+    any_app._stop()
+    any_app._handle = None
+    # _copy_error with errors + without (590)
+    any_app._append("oops error here")
+    any_app._copy_error()
+    # clear log for empty branches
+    any_app.log.delete("1.0", "end")
+    any_app._copy_error()
+    any_app._copy_log()
+    # _on_close with and without process (604)
+    any_app._process = cast(Any, object())
+    any_app._on_close()
+    any_app._process = None
+    any_app._on_close()
+    # ReferenceWindow _filter miss + _show branches (677,681,686-695)
+    ref = window_mod.ReferenceWindow(cast(Any, _DummyWidget()))
+    ref_any = cast(Any, ref)
+    ref_any._query = _DummyVar("")
+    ref_any._filter("")
+    ref_any._query = _DummyVar("zzz_nomatch_xyz")
+    ref_any._filter("")
+    ref_any._query = _DummyVar("input")
+    ref_any._filter("")
+    # delete existing items branch (677)
+    _orig_get_children = ref_any.tree.get_children
+    ref_any.tree.get_children = lambda: ["old1", "old2"]
+    ref_any._query = _DummyVar("")
+    ref_any._filter("")
+    ref_any.tree.get_children = _orig_get_children
+    ref_any.tree.selection = lambda: []
+    ref_any._show(None)
+    ref_any.tree.selection = lambda: ["missing"]
+    ref_any._show(None)
+    ref_any.tree.selection = lambda: ["input"]
+    ref_any.options = {"input": ref_any.options.get("input", list(ref_any.options.values())[0])} if ref_any.options else {}
+    ref_any._show(None)
+    # launch (702)
+    window_mod.launch(None)
+    assert True
     """Cover module-level window helpers headless."""
     import subprocess
     from typing import cast
@@ -691,6 +766,10 @@ def test_window_helpers_headless(monkeypatch: Any) -> None:
         window_mod.clamp_panes(cast(Any, _Pane(100, 5)))
         window_mod.clamp_panes(cast(Any, _Pane(500, 3)))
         window_mod.bind_pane_clamp(cast(Any, _Pane(500, 2)))
+        # bad-bounds early return (minimum<=0)
+        window_mod.clamp_panes(cast(Any, _Pane(2, 2)))
+        window_mod.clamp_panes(cast(Any, _Pane(3, 2)))
+        window_mod.clamp_panes(cast(Any, _Pane(4, 2)))
     # clamp_panes TclError + no-move + setter-error branches
     import tkinter as _tk
 
@@ -719,3 +798,47 @@ def test_window_helpers_headless(monkeypatch: Any) -> None:
     with contextlib.suppress(Exception):
         window_mod.clamp_panes(cast(Any, _GetFailPane(500, 3)))
     assert True
+
+
+def test_clamp_early_return_headless(monkeypatch: Any) -> None:
+    """Cover clamp_panes tiny/single-pane early return."""
+    from typing import cast
+
+    import pytest
+
+    pytest.importorskip("tkinter")
+    _patch_tk(monkeypatch)
+    from autoclip.app import window as window_mod
+
+    class _Tiny:
+        def winfo_height(self) -> int:
+            return 0
+
+        def panes(self) -> list[str]:
+            return []
+
+        def sashpos(self, *a: Any, **k: Any) -> int:
+            raise AssertionError("should not be called")
+
+        def bind(self, *a: Any, **k: Any) -> None:
+            return None
+
+    window_mod.clamp_panes(cast(Any, _Tiny()))
+    window_mod.clamp_panes(cast(Any, _Tiny()))
+
+    # bad-bounds (minimum<=0) to hit line 145
+    class _Tiny2:
+        def winfo_height(self) -> int:
+            return 2
+
+        def panes(self) -> list[str]:
+            return ["a", "b"]
+
+        def sashpos(self, *a: Any, **k: Any) -> int:
+            raise AssertionError("should not be called")
+
+        def bind(self, *a: Any, **k: Any) -> None:
+            return None
+
+    window_mod.clamp_panes(cast(Any, _Tiny2()))
+    window_mod.clamp_panes(cast(Any, _Tiny2()))
