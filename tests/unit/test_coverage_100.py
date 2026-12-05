@@ -176,12 +176,14 @@ def test_session_default_output_dir_calls_core() -> None:
 
 def test_session_stop_pipeline_branches(monkeypatch: Any) -> None:
     """Cover session.stop_pipeline hasattr True/False."""
+    from typing import cast
+
     from autoclip.app import session as session_mod
 
     calls: list[str] = []
     monkeypatch.setattr(session_mod, "cancel_pipeline", lambda p: calls.append("cancel"))
-    session_mod.stop_pipeline(object())
+    session_mod.stop_pipeline(cast(Any, object()))
     assert calls == []
     any_proc = type("P", (), {"cancel": lambda self: None})()
-    session_mod.stop_pipeline(any_proc)  # type: ignore[arg-type]
+    session_mod.stop_pipeline(cast(Any, any_proc))
     assert calls == ["cancel"]

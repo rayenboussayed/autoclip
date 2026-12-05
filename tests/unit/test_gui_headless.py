@@ -162,7 +162,9 @@ def _patch_tk(monkeypatch: Any) -> None:
             "winfo_toplevel",
         ):
             if hasattr(_cls, _m):
-                monkeypatch.setattr(_cls, _m, lambda self, *a, **k: _DummyWidget() if _m == "winfo_toplevel" else None, raising=False)
+                monkeypatch.setattr(
+                    _cls, _m, lambda self, *a, _m=_m, **k: _DummyWidget() if _m == "winfo_toplevel" else None, raising=False
+                )
     monkeypatch.setattr(tk, "StringVar", _DummyVar)
     monkeypatch.setattr(tk, "BooleanVar", _DummyVar)
     monkeypatch.setattr(tk, "IntVar", _DummyVar)
@@ -202,7 +204,7 @@ def _patch_tk(monkeypatch: Any) -> None:
     monkeypatch.setattr(tk.Tk, "__init__", lambda self, *a, **k: None)
     if hasattr(tk, "Toplevel"):
         monkeypatch.setattr(tk.Toplevel, "__init__", lambda self, *a, **k: None)
-    for _cls in (tk.Tk, getattr(tk, "Toplevel", tk.Tk), getattr(tk, "Wm", tk.Tk)):
+    for _cls in (tk.Tk, getattr(tk, "Toplevel", tk.Tk), getattr(tk, "Wm", tk.Tk), getattr(tk, "Misc", tk.Tk)):
         for _m in (
             "title",
             "geometry",
@@ -215,6 +217,9 @@ def _patch_tk(monkeypatch: Any) -> None:
             "update_idletasks",
             "winfo_toplevel",
             "after_cancel",
+            "clipboard_clear",
+            "clipboard_append",
+            "mainloop",
         ):
             try:
                 if hasattr(_cls, _m):
@@ -398,7 +403,7 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
 
         class _ReqOk:
             @staticmethod
-            def require(self: Any) -> None:
+            def require(*args: Any, **kwargs: Any) -> None:
                 return None
 
         window_mod._TkinterDnD = _ReqOk
@@ -410,7 +415,7 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
 
         class _ReqBoom:
             @staticmethod
-            def require(self: Any) -> None:
+            def require(*args: Any, **kwargs: Any) -> None:
                 raise RuntimeError("dnd fail")
 
         window_mod._TkinterDnD = _ReqBoom
@@ -660,7 +665,6 @@ def test_window_helpers_headless(monkeypatch: Any) -> None:
     assert window_mod._sashpos(cast(Any, pane), 0) == 42
     assert window_mod._sashpos(cast(Any, pane), 0, 10) == 10
     # clamp_panes: closing (TclError), tiny, single pane, bad bounds, too small, normal, move, errors
-    import tkinter as tk
 
     class _Pane:
         def __init__(self, h: int, n: int, pos: int = 50) -> None:
