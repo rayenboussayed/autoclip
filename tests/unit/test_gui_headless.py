@@ -370,7 +370,7 @@ def test_form_headless_full(monkeypatch: Any) -> None:
     # _focused with callable show_details + _on_drop/_add without input field
     try:
         parent = _DummyWidget()
-        cast(Any, parent).show_details = lambda opt: None
+        cast(Any, parent).show_details = lambda _opt: None
         any_form.winfo_toplevel = lambda: parent
         any_form._focused(dummy_opt)
         any_form.winfo_toplevel = lambda: cast(Any, object())
