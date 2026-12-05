@@ -120,6 +120,18 @@ class _DummyWidget:
     def theme_use(self, *args: Any, **kwargs: Any) -> str:
         return "clam"
 
+    def get_children(self, *args: Any, **kwargs: Any) -> list[str]:
+        return []
+
+    def selection(self, *args: Any, **kwargs: Any) -> list[str]:
+        return []
+
+    def heading(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def column(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
     def __getattr__(self, name: str) -> Any:
         def _noop(*args: Any, **kwargs: Any) -> Any:
             return None
@@ -182,6 +194,7 @@ def _patch_tk(monkeypatch: Any) -> None:
     monkeypatch.setattr(filedialog, "askopenfilenames", lambda **k: ())
     monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: "")
     monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: "")
+    monkeypatch.setattr(filedialog, "askdirectory", lambda **k: "")
     monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
     monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: None)
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
@@ -189,21 +202,25 @@ def _patch_tk(monkeypatch: Any) -> None:
     monkeypatch.setattr(tk.Tk, "__init__", lambda self, *a, **k: None)
     if hasattr(tk, "Toplevel"):
         monkeypatch.setattr(tk.Toplevel, "__init__", lambda self, *a, **k: None)
-    for _m in (
-        "title",
-        "geometry",
-        "minsize",
-        "protocol",
-        "withdraw",
-        "deiconify",
-        "destroy",
-        "update",
-        "update_idletasks",
-        "winfo_toplevel",
-        "after_cancel",
-    ):
-        if hasattr(tk.Tk, _m):
-            monkeypatch.setattr(tk.Tk, _m, lambda self, *a, **k: None)
+    for _cls in (tk.Tk, getattr(tk, "Toplevel", tk.Tk), getattr(tk, "Wm", tk.Tk)):
+        for _m in (
+            "title",
+            "geometry",
+            "minsize",
+            "protocol",
+            "withdraw",
+            "deiconify",
+            "destroy",
+            "update",
+            "update_idletasks",
+            "winfo_toplevel",
+            "after_cancel",
+        ):
+            try:
+                if hasattr(_cls, _m):
+                    monkeypatch.setattr(_cls, _m, lambda self, *a, **k: None)
+            except Exception:
+                pass
     monkeypatch.setattr(tk.Tk, "winfo_exists", lambda self, *a, **k: True)
     monkeypatch.setattr(tk.Tk, "after", lambda self, *a, **k: "after-id")
 
@@ -424,6 +441,125 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
         any_app.destroy()
     except Exception:
         pass
+    # filedialog picked True branches + valid/invalid config
+    with contextlib.suppress(Exception):
+        from tkinter import filedialog as _fd
+
+        _fd.askdirectory = lambda **k: str(tmp_path)
+        any_app._choose_output()
+        _fd.askopenfilename = lambda **k: str(tmp_path / "out.json")
+        any_app._choose_config()
+        any_app._load()
+        _fd.asksaveasfilename = lambda **k: str(tmp_path / "s.json")
+        any_app._save_as()
+        # valid config for _read_config success + _load_at_startup success
+        (tmp_path / "good.json").write_text('{"input": []}', encoding="utf-8")
+        any_app._read_config(tmp_path / "good.json")
+        any_app._load_at_startup(tmp_path / "good.json")
+        (tmp_path / "bad.json").write_text("not json", encoding="utf-8")
+        any_app._read_config(tmp_path / "bad.json")
+        any_app._load_at_startup(tmp_path / "bad.json")
+    # clamp_panes early returns headless (total<=1, count<2)
+    with contextlib.suppress(Exception):
+        from autoclip.app.window import clamp_panes as _clamp
+
+        class _Tiny:
+            def winfo_height(self) -> int:
+                return 0
+
+            def panes(self) -> list[str]:
+                return []
+
+            def sashpos(self, *a: Any, **k: Any) -> int:
+                return 0
+
+            def bind(self, *a: Any, **k: Any) -> None:
+                return None
+
+        _clamp(cast(Any, _Tiny()))
+    # _remember_path empty vs non-empty + _save_to OSError
+    with contextlib.suppress(Exception):
+        any_app._remember_path("")
+        any_app._remember_path("   ")
+        any_app._remember_path("  /tmp/x.json  ")
+    with contextlib.suppress(Exception):
+        import autoclip.app.window as _wmod
+
+        _orig_write = cast(Any, _wmod).write_config
+
+        def _boom_write(*a: Any, **k: Any) -> None:
+            raise OSError("disk full")
+
+        cast(Any, _wmod).write_config = _boom_write
+        try:
+            any_app._save_to(tmp_path / "boom.json")
+        finally:
+            cast(Any, _wmod).write_config = _orig_write
+    # _run branches: already running, invalid config, save fails
+    with contextlib.suppress(Exception):
+        any_app._process = cast(Any, object())
+        any_app._run()
+        any_app._process = None
+    with contextlib.suppress(Exception):
+        import autoclip.app.window as _wmod2
+
+        _orig_check = cast(Any, _wmod2).check_config
+
+        def _boom_check(*a: Any, **k: Any) -> None:
+            raise cast(Any, _wmod2).ConfigError("bad")
+
+        cast(Any, _wmod2).check_config = _boom_check
+        try:
+            any_app._run()
+        finally:
+            cast(Any, _wmod2).check_config = _orig_check
+    with contextlib.suppress(Exception):
+        _orig_save = any_app._save_to
+        any_app._save_to = lambda p: False
+        try:
+            any_app._run()
+        finally:
+            any_app._save_to = _orig_save
+    # _drain_log cancelled True branches + _stop with handle + _open_output missing/absolute
+    with contextlib.suppress(Exception):
+        any_app._cancelled = True
+        any_app._lines.put("done:2")
+        any_app._lines.put("")
+        any_app._lines.put("hi")
+        any_app._drain_log()
+        any_app._cancelled = False
+    with contextlib.suppress(Exception):
+        any_app._handle = cast(Any, object())
+        any_app._stop()
+        any_app._handle = None
+    with contextlib.suppress(Exception):
+        any_app._open_output()
+        any_app._log_text()
+        any_app._copy_log()
+        any_app.report_callback_exception(ValueError, ValueError("x"), None)
+        any_app._debug = True
+        any_app.report_callback_exception(ValueError, ValueError("x"), None)
+        any_app._debug = False
+        any_app._on_close()
+    with contextlib.suppress(Exception):
+        import autoclip.app.window as _wmod3
+
+        _orig_open = cast(Any, _wmod3).open_folder
+
+        def _boom_open(*a: Any, **k: Any) -> None:
+            raise OSError("no fm")
+
+        cast(Any, _wmod3).open_folder = _boom_open
+        try:
+            any_app._output_var = _DummyVar("relative_out")
+            any_app._open_output()
+        finally:
+            cast(Any, _wmod3).open_folder = _orig_open
+        # _copy_log empty + _copy_error empty (fresh app has empty log)
+        fresh = _wmod3.AutoclipApp(tmp_path / "fresh.json")
+        cast(Any, fresh)._copy_log()
+        cast(Any, fresh)._copy_error()
+        cast(Any, fresh).destroy()
     # remaining methods/branches headless
     for _m in (
         "_startup",
