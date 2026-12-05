@@ -172,3 +172,16 @@ def test_session_default_output_dir_calls_core() -> None:
     from autoclip.app import session as session_mod
 
     assert isinstance(session_mod.default_output_dir(), Path)
+
+
+def test_session_stop_pipeline_branches(monkeypatch: Any) -> None:
+    """Cover session.stop_pipeline hasattr True/False."""
+    from autoclip.app import session as session_mod
+
+    calls: list[str] = []
+    monkeypatch.setattr(session_mod, "cancel_pipeline", lambda p: calls.append("cancel"))
+    session_mod.stop_pipeline(object())
+    assert calls == []
+    any_proc = type("P", (), {"cancel": lambda self: None})()
+    session_mod.stop_pipeline(any_proc)  # type: ignore[arg-type]
+    assert calls == ["cancel"]

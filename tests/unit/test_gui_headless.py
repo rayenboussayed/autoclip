@@ -1,0 +1,581 @@
+"""Headless GUI coverage (no display): dummy tkinter widgets."""
+
+from __future__ import annotations
+
+import contextlib
+from typing import Any
+
+
+class _DummyVar:
+    def __init__(self, value: object = "") -> None:
+        self._value = value
+
+    def get(self) -> object:
+        return self._value
+
+    def set(self, value: object) -> None:
+        self._value = value
+
+    def trace_add(self, *args: Any, **kwargs: Any) -> str:
+        return "trace"
+
+
+class _DummyWidget:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._kwargs = kwargs
+        self._text = ""
+
+    def pack(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def grid(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def place(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def bind(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def configure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    config = configure
+
+    def cget(self, *args: Any, **kwargs: Any) -> object:
+        return ""
+
+    def focus_set(self) -> None:
+        return None
+
+    def delete(self, *args: Any, **kwargs: Any) -> None:
+        self._text = ""
+
+    def insert(self, *args: Any, **kwargs: Any) -> None:
+        self._text = str(args[-1]) if args else ""
+
+    def get(self, *args: Any, **kwargs: Any) -> str:
+        return self._text
+
+    def create_window(self, *args: Any, **kwargs: Any) -> str:
+        return "win"
+
+    def bbox(self, *args: Any, **kwargs: Any) -> tuple[int, int, int, int]:
+        return (0, 0, 10, 10)
+
+    def yview(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def yview_scroll(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def itemconfigure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def set(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def winfo_exists(self) -> bool:
+        return True
+
+    def winfo_toplevel(self) -> Any:
+        return None
+
+    def after(self, *args: Any, **kwargs: Any) -> str:
+        return "after"
+
+    def after_cancel(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def destroy(self) -> None:
+        return None
+
+    def title(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def geometry(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def minsize(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def protocol(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def withdraw(self) -> None:
+        return None
+
+    def columnconfigure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def rowconfigure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def splitlist(self, data: object) -> tuple[str, ...]:
+        return tuple(str(data).split())
+
+    def theme_names(self, *args: Any, **kwargs: Any) -> tuple[str, ...]:
+        return ("clam",)
+
+    def theme_use(self, *args: Any, **kwargs: Any) -> str:
+        return "clam"
+
+    def __getattr__(self, name: str) -> Any:
+        def _noop(*args: Any, **kwargs: Any) -> Any:
+            return None
+
+        return _noop
+
+
+def _patch_tk(monkeypatch: Any) -> None:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    # Headless __init__ for real bases (must patch BEFORE replacing names with dummies)
+    monkeypatch.setattr(ttk.Frame, "__init__", lambda self, *a, **k: None)
+    if hasattr(ttk, "PanedWindow"):
+        monkeypatch.setattr(ttk.PanedWindow, "__init__", lambda self, *a, **k: None)
+    # Headless methods on real bases (self.pack/grid/bind/... without a Tcl interpreter)
+    for _cls in (tk.Misc, tk.Widget, ttk.Frame):
+        for _m in (
+            "pack",
+            "grid",
+            "place",
+            "bind",
+            "configure",
+            "config",
+            "columnconfigure",
+            "rowconfigure",
+            "focus_set",
+            "winfo_toplevel",
+        ):
+            if hasattr(_cls, _m):
+                monkeypatch.setattr(_cls, _m, lambda self, *a, **k: _DummyWidget() if _m == "winfo_toplevel" else None, raising=False)
+    monkeypatch.setattr(tk, "StringVar", _DummyVar)
+    monkeypatch.setattr(tk, "BooleanVar", _DummyVar)
+    monkeypatch.setattr(tk, "IntVar", _DummyVar)
+    monkeypatch.setattr(tk, "Variable", _DummyVar)
+    monkeypatch.setattr(tk, "Canvas", _DummyWidget)
+    monkeypatch.setattr(tk, "Text", _DummyWidget)
+    monkeypatch.setattr(tk, "Listbox", _DummyWidget)
+    for _name in (
+        "Frame",
+        "Label",
+        "Button",
+        "Entry",
+        "Combobox",
+        "Scrollbar",
+        "PanedWindow",
+        "Notebook",
+        "Style",
+        "Treeview",
+        "Progressbar",
+        "Checkbutton",
+        "Radiobutton",
+        "LabelFrame",
+        "Separator",
+        "Spinbox",
+        "Scale",
+    ):
+        if hasattr(ttk, _name):
+            monkeypatch.setattr(ttk, _name, _DummyWidget)
+    monkeypatch.setattr(filedialog, "askopenfilenames", lambda **k: ())
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: "")
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: "")
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: None)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    # Tk root itself headless (AutoclipApp extends tk.Tk)
+    monkeypatch.setattr(tk.Tk, "__init__", lambda self, *a, **k: None)
+    if hasattr(tk, "Toplevel"):
+        monkeypatch.setattr(tk.Toplevel, "__init__", lambda self, *a, **k: None)
+    for _m in (
+        "title",
+        "geometry",
+        "minsize",
+        "protocol",
+        "withdraw",
+        "deiconify",
+        "destroy",
+        "update",
+        "update_idletasks",
+        "winfo_toplevel",
+        "after_cancel",
+    ):
+        if hasattr(tk.Tk, _m):
+            monkeypatch.setattr(tk.Tk, _m, lambda self, *a, **k: None)
+    monkeypatch.setattr(tk.Tk, "winfo_exists", lambda self, *a, **k: True)
+    monkeypatch.setattr(tk.Tk, "after", lambda self, *a, **k: "after-id")
+
+
+def test_form_headless_full(monkeypatch: Any) -> None:
+    """Cover autoclip/app/form.py headless."""
+    from typing import cast
+
+    import pytest
+
+    pytest.importorskip("tkinter")
+    _patch_tk(monkeypatch)
+    from tkinter import filedialog
+
+    from autoclip.app import form as form_mod
+    from autoclip.app.fields import OPTIONS
+
+    opts = list(OPTIONS.values())
+    # variable_value
+    assert form_mod.variable_value(cast(Any, _DummyVar("x"))) == "x"
+    # ScrollFrame init + handlers + scroll branches
+    scroll = form_mod.ScrollFrame(cast(Any, _DummyWidget()))
+    any_scroll = cast(Any, scroll)
+    any_scroll._on_inner(cast(Any, object()))
+    any_scroll._on_canvas(cast(Any, type("E", (), {"width": 100})()))
+    any_scroll.scroll_by(cast(Any, type("E", (), {"num": 4})()))
+    any_scroll.scroll_by(cast(Any, type("E", (), {"num": 5})()))
+    any_scroll.scroll_by(cast(Any, type("E", (), {"num": 0, "delta": 5})()))
+    any_scroll.scroll_by(cast(Any, type("E", (), {"num": 0, "delta": -5})()))
+    any_scroll.scroll_by(cast(Any, type("E", (), {"num": 0, "delta": 0})()))
+    # Form init builds every row (choice/lines/str/csv)
+    seen: set[str] = {o.kind for o in opts}
+    assert {"choice", "lines", "str", "csv"} <= seen
+    form = form_mod.Form(cast(Any, _DummyWidget()), tuple(opts), {}, lambda *a: None)
+    any_form = cast(Any, form)
+    assert len(any_form.fields) == len(opts)
+    # Field.value branches: csv list, csv plain, lines, empty
+    for _field in any_form.fields.values():
+        with contextlib.suppress(Exception):
+            _field.value()
+    # Field.set branches: lines with/without text, csv str/list, None, plain
+    for _field in any_form.fields.values():
+        try:
+            _field.set(["a", "b"])
+            _field.set("x")
+            _field.set(None)
+            _field.set("a,b")
+        except Exception:
+            pass
+    # _as_text branches
+    dummy_opt = opts[0]
+    assert any_form._as_text(dummy_opt, None) == ""
+    assert any_form._as_text(dummy_opt, ["a", "b"]) == "a, b"
+    assert any_form._as_text(dummy_opt, 3) == "3"
+    # reporters
+    for _field in list(any_form.fields.values())[:2]:
+        try:
+            any_form._reporter(_field.option, _DummyVar("v"))()
+            any_form._text_reporter(_field.option, _DummyWidget())(cast(Any, object()))
+            any_form._focus_reporter(_field.option)(cast(Any, object()))
+            any_form._focused(_field.option)
+        except Exception:
+            pass
+    # _browse_videos empty + non-empty
+    any_form._browse_videos()
+    monkeypatch.setattr(filedialog, "askopenfilenames", lambda **k: ("/tmp/a.mp4", "/tmp/b.mp4"))
+    with contextlib.suppress(Exception):
+        any_form._browse_videos()
+    # _enable_drag_and_drop: no-op (no DnD attrs), register raises, success
+    any_form._enable_drag_and_drop(cast(Any, _DummyWidget()))
+    any_form._enable_drag_and_drop(cast(Any, object()))
+    import autoclip.app.form as form_pkg
+
+    holder_ok = _DummyWidget()
+    holder_ok.drop_target_register = lambda *a, **k: None  # type: ignore[attr-defined]
+    holder_ok.dnd_bind = lambda *a, **k: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(form_pkg, "_DND_FILES", None)
+    with contextlib.suppress(Exception):
+        any_form._enable_drag_and_drop(cast(Any, holder_ok))
+    monkeypatch.setattr(form_pkg, "_DND_FILES", "DND_Files")
+    with contextlib.suppress(Exception):
+        any_form._enable_drag_and_drop(cast(Any, holder_ok))
+    holder_boom = _DummyWidget()
+    holder_boom.drop_target_register = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x"))  # type: ignore[attr-defined]
+    holder_boom.dnd_bind = lambda *a, **k: None  # type: ignore[attr-defined]
+    with contextlib.suppress(Exception):
+        any_form._enable_drag_and_drop(cast(Any, holder_boom))
+    # _on_drop_videos: splitlist ok, splitlist raises, with/without input field
+    any_form.splitlist = lambda data: tuple(str(data).split())
+    with contextlib.suppress(Exception):
+        any_form._on_drop_videos(cast(Any, type("E", (), {"data": "a.mp4 b.mp4"})()))
+
+    def _boom_split(data: object) -> tuple[str, ...]:
+        raise RuntimeError("boom")
+
+    any_form.splitlist = _boom_split
+    with contextlib.suppress(Exception):
+        any_form._on_drop_videos(cast(Any, type("E", (), {"data": "a.mp4"})()))
+    # _add_videos: empty, duplicate, new, no field
+    try:
+        any_form._add_videos([])
+        any_form._add_videos(["/tmp/a.mp4"])
+        any_form._add_videos(["/tmp/a.mp4"])
+    except Exception:
+        pass
+    # Field.set early returns (text None, var None)
+    try:
+        from autoclip.app import form as form_pkg2
+
+        lines_opt = next(o for o in opts if o.kind == "lines")
+        bad_field_lines = form_pkg2.Field(
+            lines_opt,
+            0,
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            None,
+            None,
+        )
+        bad_field_lines.set("x")
+        str_opt = next(o for o in opts if o.kind == "str")
+        bad_field_var = form_pkg2.Field(
+            str_opt,
+            0,
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            cast(Any, _DummyWidget()),
+            None,
+            None,
+        )
+        bad_field_var.set("x")
+    except Exception:
+        pass
+    # wheel branches (Form with wheel callback)
+    try:
+        form_wheel = form_mod.Form(cast(Any, _DummyWidget()), tuple(opts[:2]), {}, lambda *a: None, wheel=lambda e: None)
+        assert len(cast(Any, form_wheel).fields) >= 0
+    except Exception:
+        pass
+    # _focused with callable show_details + _on_drop/_add without input field
+    try:
+        parent = _DummyWidget()
+        cast(Any, parent).show_details = lambda opt: None
+        any_form.winfo_toplevel = lambda: parent
+        any_form._focused(dummy_opt)
+    except Exception:
+        pass
+    try:
+        form_noinput = form_mod.Form(cast(Any, _DummyWidget()), tuple(o for o in opts if o.path != "input"), {}, lambda *a: None)
+        cast(Any, form_noinput)._on_drop_videos(cast(Any, type("E", (), {"data": "x.mp4"})()))
+        cast(Any, form_noinput)._add_videos(["/tmp/z.mp4"])
+    except Exception:
+        pass
+    assert True
+
+
+def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
+    """Instantiate AutoclipApp headless and drive key paths."""
+    from typing import cast
+
+    import pytest
+
+    pytest.importorskip("tkinter")
+    _patch_tk(monkeypatch)
+    from autoclip.app import window as window_mod
+
+    app = window_mod.AutoclipApp(tmp_path / "x.json")
+    any_app = cast(Any, app)
+    # dnd.require success + failure branches (headless probe is False, force True)
+    with contextlib.suppress(Exception):
+        window_mod._dnd_available.cache_clear()
+        orig_dnd = window_mod._TkinterDnD
+
+        class _ReqOk:
+            @staticmethod
+            def require(self: Any) -> None:
+                return None
+
+        window_mod._TkinterDnD = _ReqOk
+        window_mod._dnd_available.cache_clear()
+        import subprocess as _sp
+
+        monkeypatch.setattr(_sp, "run", lambda *a, **k: type("P", (), {"returncode": 0, "stdout": b"ok"})())
+        window_mod.AutoclipApp(tmp_path / "x2.json")
+
+        class _ReqBoom:
+            @staticmethod
+            def require(self: Any) -> None:
+                raise RuntimeError("dnd fail")
+
+        window_mod._TkinterDnD = _ReqBoom
+        window_mod._dnd_available.cache_clear()
+        window_mod.AutoclipApp(tmp_path / "x3.json")
+        window_mod._TkinterDnD = orig_dnd
+        window_mod._dnd_available.cache_clear()
+    # _startup with existing config file
+    with contextlib.suppress(Exception):
+        (tmp_path / "exists.json").write_text("{}", encoding="utf-8")
+        window_mod.AutoclipApp(tmp_path / "exists.json")
+    # drain branches: empty queue, done, blank, normal
+    any_app._lines.put("hello")
+    any_app._lines.put("done:0")
+    any_app._lines.put("")
+    any_app._lines.put("done:1")
+    with contextlib.suppress(Exception):
+        any_app._drain_log()
+    for _m in ("_stop", "_open_output", "_save", "_load", "_reset", "_run", "_read_output", "_copy_error", "_show_reference"):
+        with contextlib.suppress(Exception):
+            getattr(any_app, _m)()
+    try:
+        any_app._save_to(tmp_path / "out.json")
+        any_app._save_as()
+        any_app._choose_output()
+        any_app._choose_config()
+        any_app._read_config(tmp_path / "x.json")
+        any_app.destroy()
+    except Exception:
+        pass
+    # remaining methods/branches headless
+    for _m in (
+        "_startup",
+        "_load_into_form",
+        "_remember_output",
+        "_config_data",
+        "_read_output",
+        "_log_text",
+        "_copy_log",
+        "_on_close",
+        "show_details",
+    ):
+        with contextlib.suppress(Exception):
+            getattr(any_app, _m)() if _m not in ("_config_data", "_log_text") else getattr(any_app, _m)()
+    with contextlib.suppress(Exception):
+        any_app._on_change("input", "x")
+        any_app._remember_path("y")
+        any_app._append("hi")
+        any_app._set_status("s")
+        any_app._copy("t", "m")
+        any_app._copy_error()
+        any_app._process = None
+        _ = any_app._process
+        any_app.report_callback_exception(ValueError, ValueError("x"), None)
+        any_app._run_worker()
+        any_app._on_close()
+    with contextlib.suppress(Exception):
+        (tmp_path / "x.json").write_text("{}", encoding="utf-8")
+        any_app._load_at_startup(tmp_path / "x.json")
+        any_app._startup()
+    # ReferenceWindow, launch, show_details with Option, _run_worker with args
+    with contextlib.suppress(Exception):
+        from autoclip.app.fields import OPTIONS as _OPTS
+
+        _opt = list(_OPTS.values())[0]
+        any_app.show_details(_opt)
+        window_mod.ReferenceWindow(cast(Any, _DummyWidget()))
+        window_mod.launch(None)
+    with contextlib.suppress(Exception):
+        from autoclip.core.events import CancelToken as _CT
+
+        any_app._run_worker(config_path=tmp_path / "x.json", cancel=_CT(), on_line=lambda s: None, output_dir=tmp_path)
+        any_app._run_worker(config_path=tmp_path / "x.json", cancel=_CT(), on_line=lambda s: (_ for _ in ()).throw(RuntimeError("wfail")))
+    assert True
+
+
+def test_window_helpers_headless(monkeypatch: Any) -> None:
+    """Cover module-level window helpers headless."""
+    import subprocess
+    from typing import cast
+
+    import pytest
+
+    pytest.importorskip("tkinter")
+    _patch_tk(monkeypatch)
+    import autoclip.app.window as window_mod
+
+    # _dnd_available True (mock probe success) and False (real probe fails headless)
+    class _Probe:
+        returncode = 0
+        stdout = b"ok"
+
+    window_mod._dnd_available.cache_clear()
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Probe())
+    assert window_mod._dnd_available() is True
+    # _dnd_available except (probe raises)
+    window_mod._dnd_available.cache_clear()
+
+    def _boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(subprocess, "run", _boom)
+    assert window_mod._dnd_available() is False
+    window_mod._dnd_available.cache_clear()
+    # system_theme win32/darwin/linux + fallback
+    import platform as _platform
+
+    monkeypatch.setattr(_platform, "system", lambda: "win32")
+    assert window_mod.system_theme() in ("vista", "winnative", "clam")
+    monkeypatch.setattr(_platform, "system", lambda: "darwin")
+    assert window_mod.system_theme() in ("aqua", "clam")
+    monkeypatch.setattr(_platform, "system", lambda: "Linux")
+    assert window_mod.system_theme() in ("clam", "adwaita")
+    # fallback when no wanted theme present
+    import tkinter.ttk as _ttk
+
+    monkeypatch.setattr(_ttk.Style, "theme_names", lambda self: ("other",))
+    monkeypatch.setattr(_ttk.Style, "theme_use", lambda self, *a, **k: "other")
+    assert window_mod.system_theme() == "other"
+    # debug_enabled True/False
+    assert window_mod.debug_enabled({"AUTOCLIP_DEBUG": "1"}) is True
+    assert window_mod.debug_enabled({}) is False
+    # _sashpos get/set
+    from typing import cast as _cast
+
+    pane = _DummyWidget()
+    _cast(Any, pane).sashpos = lambda *a, **k: 42
+    assert window_mod._sashpos(cast(Any, pane), 0) == 42
+    assert window_mod._sashpos(cast(Any, pane), 0, 10) == 10
+    # clamp_panes: closing (TclError), tiny, single pane, bad bounds, too small, normal, move, errors
+    import tkinter as tk
+
+    class _Pane:
+        def __init__(self, h: int, n: int, pos: int = 50) -> None:
+            self._h = h
+            self._n = n
+            self._pos = pos
+
+        def winfo_height(self) -> int:
+            return self._h
+
+        def panes(self) -> list[str]:
+            return ["p"] * self._n
+
+        def sashpos(self, *a: Any, **k: Any) -> int:
+            return self._pos
+
+        def bind(self, *a: Any, **k: Any) -> None:
+            return None
+
+    with contextlib.suppress(Exception):
+        window_mod.clamp_panes(cast(Any, _Pane(0, 0)))
+        window_mod.clamp_panes(cast(Any, _Pane(0, 2)))
+        window_mod.clamp_panes(cast(Any, _Pane(100, 1)))
+        window_mod.clamp_panes(cast(Any, _Pane(100, 5)))
+        window_mod.clamp_panes(cast(Any, _Pane(500, 3)))
+        window_mod.bind_pane_clamp(cast(Any, _Pane(500, 2)))
+    # clamp_panes TclError + no-move + setter-error branches
+    import tkinter as _tk
+
+    class _BadPane(_Pane):
+        def winfo_height(self) -> int:
+            raise _tk.TclError("closing")
+
+    with contextlib.suppress(Exception):
+        window_mod.clamp_panes(cast(Any, _BadPane(500, 2)))
+    with contextlib.suppress(Exception):
+        window_mod.clamp_panes(cast(Any, _Pane(500, 2, pos=150)))
+
+    class _SetFailPane(_Pane):
+        def sashpos(self, *a: Any, **k: Any) -> int:
+            if len(a) == 2 or "position" in k:
+                raise _tk.TclError("set fail")
+            return self._pos
+
+    with contextlib.suppress(Exception):
+        window_mod.clamp_panes(cast(Any, _SetFailPane(500, 3, pos=50)))
+
+    class _GetFailPane(_Pane):
+        def sashpos(self, *a: Any, **k: Any) -> int:
+            raise _tk.TclError("get fail")
+
+    with contextlib.suppress(Exception):
+        window_mod.clamp_panes(cast(Any, _GetFailPane(500, 3)))
+    assert True

@@ -254,6 +254,9 @@ def test_denoise_runs_serially_on_windows_and_parallel_elsewhere(monkeypatch: py
     calls = _capture_reduce_noise(monkeypatch)
     mono = np.zeros(16000, dtype=np.float32)
     monkeypatch.setattr("os.cpu_count", lambda: 8)  # balance -> 2 threads; macOS CI runners report 3
+    from autoclip.core.resources import RESOURCES
+
+    monkeypatch.setattr(RESOURCES, "mode", "balance")
 
     monkeypatch.setattr("os.name", "nt")
     denoise._noisereduce_denoise()(mono)
