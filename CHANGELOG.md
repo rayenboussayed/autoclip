@@ -4,6 +4,22 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
+## [4.0.6] — 2026-12-05 19:35:36 UTC (tag `v4.0.6`, commit `87a70a2`)
+
+- refactor: centralized subprocess launch in `autoclip/core/process.py`; shared PCM streaming helper in `autoclip/core/media.py`; extracted runner retry-queue handling in `autoclip/core/runner.py`; audio speech helper cleanup.
+
+- refactor: split `autoclip/core/transcript.py` (882 lines) into the `autoclip/core/transcript/` facade package (`__init__`, `cache`, `constants`, `fused`, `parsing`, `whisper`) behind a stable public facade; behaviour, cache format and CLI unchanged.
+
+- hardening: download URLs must be `http(s)` with a host; cookies files must be readable regular files; server `OUTPUT_DIR`/`CACHE_DIR` must be absolute paths without `..` components; user config can no longer override `input` or `output_dir`. Atomic optimizer file replacement via `atomic_write_bytes`.
+
+- refactor: type and documentation cleanup across `autoclip/core/*`, `autoclip/server/*`, `autoclip/app/*`; README documents the new validation behaviour.
+
+- test: headless (dummy-tkinter) coverage for `autoclip/app/form.py` and `autoclip/app/window.py`; deterministic RAM via an autouse `conftest` fixture (mocks only default-container reads, so `tmp_path` cgroup tests keep real readers); deterministic denoise test. Non-GUI branch coverage added in `tests/unit/test_coverage_100.py` / `test_coverage_boost2.py`.
+
+- test: full verification gate green at 100% statement and branch coverage (8143 statements, 2068 branches, 0 missing/partial) with 0 failures; `ruff`, `ruff format`, `mypy`, `vulture` and `deptry` all pass.
+
+- ci: Windows matrix fixed (cross-platform server-config path test; real-Tk drain tests skipped on Windows where covered headless); release `v4.0.6` cut and published for all environments (linux x64/arm64, macos x64/arm64, windows x64) with installer smoke and snap/AppImage packaging.
+
 ## [4.0.5] — 2026-11-24 05:44:32 UTC (tag `v4.0.5`, commit `2d578fb`)
 
 - feat: a restarted run resumes from its checkpoint instead of starting over. `{output_dir}/.work/{video}/autoclip.db` now persists a run key and a stage marker (`prepared`, `transcribed`, `selected`, `rendered`); on restart with the same source and settings the stored transcript and moments are reused and only clips that are not `done` (or whose MP4 is missing) are rendered again. A changed source, subtitle or setting invalidates the checkpoint automatically, and `--fresh` / `AUTOCLIP_FRESH=1` forces a full rerun. The fresh-per-run DB invariant is intentionally replaced; the transcript cache, optimizer manifest and originals cache are unchanged. Unit, integration, E2E and docs updated.
