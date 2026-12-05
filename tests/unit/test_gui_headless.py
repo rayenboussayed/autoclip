@@ -373,6 +373,8 @@ def test_form_headless_full(monkeypatch: Any) -> None:
         cast(Any, parent).show_details = lambda opt: None
         any_form.winfo_toplevel = lambda: parent
         any_form._focused(dummy_opt)
+        any_form.winfo_toplevel = lambda: cast(Any, object())
+        any_form._focused(dummy_opt)
     except Exception:
         pass
     try:
