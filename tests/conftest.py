@@ -35,6 +35,57 @@ def _hermetic_output_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.fixture(autouse=True)
+def _deterministic_resources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stable RAM for RAM-dependent branches (CI has ample RAM; containers vary 0.3-3 GB free).
+
+    Mocks only the default-container reads; ``tmp_path``-based cgroup unit tests still exercise
+    the real file readers. ``make_monitor``-mocked tests are unaffected (they stub ``snapshot``).
+    """
+    import psutil
+
+    GB = 1 << 30
+
+    class _VM:
+        total = 16 * GB
+        available = 12 * GB
+        percent = 25.0
+        used = 4 * GB
+        free = 12 * GB
+
+    def _fake_vm() -> Any:
+        return _VM()
+
+    monkeypatch.setattr(psutil, "virtual_memory", _fake_vm)
+    try:
+        from autoclip.core import resources as _res
+
+        _orig_avail = _res.cgroup_memory_available
+        _orig_limit = _res._cgroup_memory_limit
+        _default = _res.CGROUP_ROOT
+
+        def _avail(root: Any = _default) -> Any:
+            try:
+                if root is _default or str(root) == str(_default):
+                    return 12 * GB
+            except Exception:
+                pass
+            return _orig_avail(root)
+
+        def _limit(root: Any = _default) -> Any:
+            try:
+                if root is _default or str(root) == str(_default):
+                    return 16 * GB
+            except Exception:
+                pass
+            return _orig_limit(root)
+
+        monkeypatch.setattr(_res, "cgroup_memory_available", _avail)
+        monkeypatch.setattr(_res, "_cgroup_memory_limit", _limit)
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
 def _restore_logger() -> Iterator[None]:
     """``setup_logging`` mutates the shared logger; give every test a clean one (and let caplog see it)."""
     yield
