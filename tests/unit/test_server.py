@@ -1441,8 +1441,8 @@ def test_settings_reject_relative_or_traversing_directories(monkeypatch: pytest.
     with pytest.raises(ValueError, match="absolute path"):
         Settings(_env_file=None)  # type: ignore[call-arg]
 
-    monkeypatch.setenv("OUTPUT_DIR", "/tmp/out")
-    monkeypatch.setenv("CACHE_DIR", "/tmp/../tmp/cache")
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "x" / ".." / "cache"))
     with pytest.raises(ValueError, match="must not contain"):
         Settings(_env_file=None)  # type: ignore[call-arg]
 

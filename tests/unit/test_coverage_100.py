@@ -9,11 +9,13 @@ from typing import Any
 import pytest
 
 
-def test_server_rejects_none_directory() -> None:
+def test_server_rejects_none_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     from typing import cast
 
     from autoclip.server.config import Settings
 
+    monkeypatch.delenv("OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("CACHE_DIR", raising=False)
     with pytest.raises(Exception, match="must not be empty"):
         Settings(output_dir=cast(Any, None), _env_file=None)  # type: ignore[call-arg]
 
