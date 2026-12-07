@@ -61,29 +61,33 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
     char_limit = caption_chars(width)
     chunks: list[Chunk] = []
     current: list[Word] = []
+    # Incremental join cache: avoid recomputing join_tokens over the whole current list on every word.
+    current_joined: str = ""
 
     def flush() -> None:
+        nonlocal current_joined
         if not current:
             return
-        text, end = join_tokens([w.text for w in current]), max(current[-1].end, current[0].start + MIN_CHUNK_SECONDS)
+        text, end = current_joined, max(current[-1].end, current[0].start + MIN_CHUNK_SECONDS)
         if chunks and not re.search(r"\w", text):  # punctuation only: glue onto the previous screen
             chunks[-1].text += text
             chunks[-1].end = max(chunks[-1].end, end)
         else:
             chunks.append(Chunk(current[0].start, end, text, list(current)))
         current.clear()
+        current_joined = ""
 
     for w in words:
-        if current and (
-            len(join_tokens([x.text for x in current] + [w.text])) > char_limit
-            or w.end - current[0].start > CAPTION_MAX_SECONDS
-            or w.start - current[-1].end > 0.8
-        ):
-            flush()
+        if current:
+            # Compute the candidate join only once per word instead of repeatedly inside the condition.
+            candidate_joined = join_tokens([x.text for x in current] + [w.text])
+            if len(candidate_joined) > char_limit or w.end - current[0].start > CAPTION_MAX_SECONDS or w.start - current[-1].end > 0.8:
+                flush()
+                current_joined = ""
         current.append(w)
-        if w.text.endswith(ENDERS) or (
-            re.search(r"[,;\uff0c\u3001\u060c]$", w.text) and len(join_tokens([x.text for x in current])) > 0.6 * char_limit
-        ):
+        # Update the incremental join cache after appending.
+        current_joined = join_tokens([x.text for x in current])
+        if w.text.endswith(ENDERS) or (re.search(r"[,;\uff0c\u3001\u060c]$", w.text) and len(current_joined) > 0.6 * char_limit):
             flush()
     flush()
     for a, b in pairwise(chunks):
@@ -107,8 +111,13 @@ def balanced_lines(widths: Sequence[float], space: float, avail: float) -> list[
     """
     n = len(widths)
 
+    # Prefix sums make span(i, j) O(1) instead of O(j-i), turning the O(n^3) DP into O(n^2).
+    prefix: list[float] = [0.0] * (n + 1)
+    for i in range(n):
+        prefix[i + 1] = prefix[i] + widths[i]
+
     def span(i: int, j: int) -> float:
-        return sum(widths[i:j]) + space * (j - i - 1)
+        return (prefix[j] - prefix[i]) + space * (j - i - 1)
 
     lines, used = 1, 0.0
     for w in widths:

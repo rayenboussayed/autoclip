@@ -1,3 +1,5 @@
+"""JSON API routes: upload, run, progress WebSocket, download, delete, preview."""
+
 from __future__ import annotations
 
 import asyncio

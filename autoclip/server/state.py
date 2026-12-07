@@ -1,3 +1,5 @@
+"""Job + JobRegistry (in-memory, lock-protected, TTL expiry)."""
+
 from __future__ import annotations
 
 import shutil

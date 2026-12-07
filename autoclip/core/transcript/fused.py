@@ -1,3 +1,5 @@
+"""Fused STT pass: arms Whisper inside the assembly pipeline."""
+
 from __future__ import annotations
 
 import logging

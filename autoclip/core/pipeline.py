@@ -38,31 +38,48 @@ from .transcript import FusedStt, get_transcript, transcript_model
 log = logging.getLogger("autoclip")
 
 
+def _split_one_part(src: Path, out_dir: Path, seconds: float, index: int, name: str | None) -> Path:
+    """Cut a single part of ``src`` (used by :func:`split_video`)."""
+    dst = out_dir / f"{name or src.stem}_part{index + 1:03d}.mp4"
+    cmd = [
+        ffmpeg_exe(),
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        f"{index * seconds:.3f}",
+        "-i",
+        str(src),
+        "-t",
+        f"{seconds:.3f}",
+        "-c",
+        "copy",
+        "-avoid_negative_ts",
+        "make_zero",
+        str(dst),
+    ]
+    subprocess.run(cmd, check=True, env=external_env())
+    return dst
+
+
 def split_video(src: Path, out_dir: Path, seconds: float, duration: float, name: str | None = None) -> list[Path]:
-    """Cut ``src`` into consecutive parts of ``seconds`` with ffmpeg stream copy (instant, no re-encode)."""
-    parts: list[Path] = []
-    for k in range(math.ceil(duration / seconds)):
-        dst = out_dir / f"{name or src.stem}_part{k + 1:03d}.mp4"
-        cmd = [
-            ffmpeg_exe(),
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            f"{k * seconds:.3f}",
-            "-i",
-            str(src),
-            "-t",
-            f"{seconds:.3f}",
-            "-c",
-            "copy",
-            "-avoid_negative_ts",
-            "make_zero",
-            str(dst),
-        ]
-        subprocess.run(cmd, check=True, env=external_env())
-        parts.append(dst)
-    return parts
+    """Cut ``src`` into consecutive parts of ``seconds`` with ffmpeg stream copy (instant, no re-encode).
+
+    Parts are independent, so they are produced in parallel with a small worker pool to avoid paying
+    one ffmpeg process startup per part sequentially.
+    """
+    import concurrent.futures
+
+    count = math.ceil(duration / seconds)
+    parts: list[Path | None] = [None] * count
+    # Bound concurrency to avoid exhausting file descriptors / CPU on huge inputs.
+    workers = min(count, 4)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_split_one_part, src, out_dir, seconds, k, name): k for k in range(count)}
+        for future in concurrent.futures.as_completed(futures):
+            k = futures[future]
+            parts[k] = future.result()
+    return [p for p in parts if p is not None]
 
 
 def ranges_moments(

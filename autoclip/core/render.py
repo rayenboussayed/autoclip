@@ -242,10 +242,13 @@ def render_clip(vclip: MoviePyClip, job: RenderJob, store: Store, cache: Cache) 
     has_audio = has_audio and not cfg.skip.audio  # a muted clip needs no decoding either
     title_on = not cfg.skip.title
     words = [Word(w.start - start, w.end - start, w.text, w.pseudo) for w in store.window_words(moment.start, moment.end)]
-    font_candidates = [w.text.upper() if cfg.captions.uppercase else w.text for w in words]
-    if title_on and moment.title:
-        font_candidates.append(moment.title)
-    font = find_shared_font(font_candidates) if cfg.captions.enabled or (title_on and moment.title) else None
+    # Only build font candidates when captions or a title actually need a shared font.
+    font_candidates: list[str] = []
+    if cfg.captions.enabled or (title_on and moment.title):
+        font_candidates = [w.text.upper() if cfg.captions.uppercase else w.text for w in words]
+        if title_on and moment.title:
+            font_candidates.append(moment.title)
+    font = find_shared_font(font_candidates) if (cfg.captions.enabled or (title_on and moment.title)) else None
     audio = (
         enhance_audio(
             src,
@@ -288,12 +291,13 @@ def render_clip(vclip: MoviePyClip, job: RenderJob, store: Store, cache: Cache) 
         captions, lines = None, caption_cues(words, timeline, cfg, size, job.fillers) if words else []
     if captions is not None:
         overlays.append(captions)
+    title_display = title_display_seconds(moment.title, fg.duration) if (title_on and moment.title) else 0.0
     if title_on and moment.title:
         cc = cfg.captions
         title_font = font if font is not None and covers_letters(font, moment.title) else find_font(moment.title)
         art = render_text_image(moment.title, title_font, int(min(size) / 13), cc, int(size[0] * 0.92))
         top = safe_top(Y_CENTER["top"], size[1], size[0], cc, art.shape[0])
-        overlays.append(ImageClip(art).with_duration(title_display_seconds(moment.title, fg.duration)).with_position(("center", top)))
+        overlays.append(ImageClip(art).with_duration(title_display).with_position(("center", top)))
 
     comp = CompositeVideoClip(layout(fg, size, cfg.video, fg.duration) + overlays, size=size).with_duration(fg.duration)
     if not cfg.skip.fade:
@@ -311,10 +315,11 @@ def render_clip(vclip: MoviePyClip, job: RenderJob, store: Store, cache: Cache) 
     # Flattening here drops the per-overlay alpha from the frames MoviePy sends to ffmpeg,
     # so the encoder never sees an rgba/i444 stream (libx265 main profile rejects i444).
     comp = comp.without_mask()
-    encode(comp, dst, float(fps), job.encoder, threads, cfg.video, cfg.quality)
     cover_t = min(
-        max(0.5, title_display_seconds(moment.title, fg.duration) / 2 if title_on else 1.0),
+        max(0.5, title_display / 2 if title_on and moment.title else 1.0),
         max(0.0, fg.duration - 0.1),
     )
     comp.save_frame(str(dst.with_suffix(".jpg")), t=cover_t, with_mask=False)
+    encode(comp, dst, float(fps), job.encoder, threads, cfg.video, cfg.quality)
+    del comp  # release the composite's frame buffer before returning
     return size, lines

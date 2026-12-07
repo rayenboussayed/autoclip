@@ -1,3 +1,5 @@
+"""HTML view routes for the autoclip server."""
+
 from __future__ import annotations
 
 from pathlib import Path

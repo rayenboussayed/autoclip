@@ -1,3 +1,5 @@
+"""ProgressManager: per-job queues to WebSocket frames (loop-safe publish)."""
+
 from __future__ import annotations
 
 import asyncio

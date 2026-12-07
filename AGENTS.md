@@ -19,7 +19,7 @@ render (enhance audio, cut pauses/fillers, layout, burn captions, encode on GPU 
 * Runs on Linux, macOS and Windows, Python >= 3.11 (developed and verified on 3.12). No system ffmpeg required.
 * Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Tk) and `server` (the optional
   FastAPI/WebSocket service).
-* Version 4.0.5 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~12,000 lines of
+* Version 4.0.6 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~12,000 lines of
   package code across `core`/`cli`/`app`/`server`, ~14,400 lines of tests (100% statement + branch coverage).
 
 ## 2. Commands
@@ -125,8 +125,13 @@ autoclip/
     optimizer.py    crash-safe assembly of optimized_<stem>.mp4 from bounded FFmpeg segments
     model_engine.py automatic resource-aware model selection and phase-end release
     scenes.py       PySceneDetect cut boundaries used to snap selected clip edges
-    transcript.py   parse srt/json, downloaded subtitles, faster-whisper (resident WhisperSession; chunked standalone or
-                    fused into the assembly), disk cache, get_transcript
+    transcript/      facade package over the Whisper STT pipeline:
+      __init__.py    stable public facade (get_transcript, FusedStt, transcript_model, ...)
+      cache.py       disk cache for transcripts (nominal clock); resume support
+      constants.py   Whisper model names, chunk sizes, language codes
+      fused.py       fused STT pass (arms in-assembly Whisper)
+      parsing.py     SRT/JSON parsing, downloaded subtitles
+      whisper.py     faster-whisper session, chunked standalone or fused transcription
     denoise.py      speech enhancement before transcription: SpeechEnhancer (sherpa-onnx ONNX | noisereduce)
     moments.py      candidates, vectorised features, per-scene scoring, pick(), LLM re-rank, select_moments
     hardware.py     GPU/CPU encoder choice: probe by really encoding; Encoder builders; HW_MAX_WORKERS
@@ -147,6 +152,7 @@ autoclip/
     state.py        Job + JobRegistry (in memory, lock-protected, TTL expiry)
     progress.py     ProgressManager: per-job queues -> WebSocket frames (loop-safe publish)
     service.py      the pipeline stages one by one, config preparation, ZIP packaging
+    tickets.py      short-lived single-use WebSocket tickets (60s TTL, 8 active cap)
     schemas.py      Pydantic API models (JobCreated, JobStatus, ProgressEvent)
     routers/api.py  /api/jobs, status, ZIP download, delete, WebSocket (the JSON API),
                     /api/preview (one frame with the configured layout/captions, mock text)

@@ -190,9 +190,9 @@ def decode_audio(src: Path, start: float, dur: float, sr: int, filters: Sequence
                     assert proc.stdout is not None
                     stdout: Any = proc.stdout  # the buffered stream's readinto is not in every typeshed
                     # Read straight into one f32 buffer: no growing bytes list, no join, no extra copy.
-                    # A small tail absorbs ffmpeg's padded output; anything beyond it is drained so the
-                    # child never blocks on a full pipe.
-                    out = np.empty(total + (1 << 18), dtype=np.float32)
+                    # Allocate only the requested duration; grow once (rare padded case) instead of
+                    # always reserving a 256 KiB tail for every clip.
+                    out = np.empty(total, dtype=np.float32)
                     view = memoryview(cast(Any, out)).cast("B")  # ndarray is a buffer on all supported versions
                     filled = 0
                     while filled < len(view):
@@ -204,6 +204,7 @@ def decode_audio(src: Path, start: float, dur: float, sr: int, filters: Sequence
                             proc.kill()  # pragma: no cover
                             proc.wait()  # pragma: no cover
                             raise OSError("ffmpeg decode exceeded its time budget")  # pragma: no cover
+                    # Drain any padded output so the child never blocks on a full pipe.
                     if filled == len(view):
                         while stdout.read(block):  # pragma: no cover - only for padded output
                             if time.monotonic() > deadline:

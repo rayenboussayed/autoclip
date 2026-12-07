@@ -1,3 +1,5 @@
+"""faster-whisper session: chunked standalone or fused transcription."""
+
 from __future__ import annotations
 
 import json

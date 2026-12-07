@@ -1,3 +1,5 @@
+"""Server settings loaded from environment variables (PORT, MAX_FILE_SIZE, AUTH_*, OUTPUT_DIR, CACHE_DIR, TTL)."""
+
 from __future__ import annotations
 
 import logging

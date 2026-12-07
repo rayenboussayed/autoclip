@@ -1,3 +1,5 @@
+"""Pipeline stages for one server job: validating, probing, transcribing, selecting, rendering, packaging."""
+
 from __future__ import annotations
 
 import json
@@ -83,8 +85,9 @@ def _collect_outputs(output_dir: Path) -> list[Path]:
         for row in rows:
             file_name = row if isinstance(row, str) else (row.get("file") if isinstance(row, dict) else None)
             if file_name:
-                clip_path = index_path.parent / str(file_name)
-                if clip_path.is_file():
+                # Containment check: prevent path traversal via crafted clips.json "file" values.
+                clip_path = (index_path.parent / str(file_name)).resolve()
+                if clip_path.is_file() and clip_path.is_relative_to(output_dir.resolve()):
                     outputs.append(clip_path)
     for derivative in sorted(output_dir.rglob("*_uncaptioned.mp4")):
         if ".work" not in derivative.relative_to(output_dir).parts:

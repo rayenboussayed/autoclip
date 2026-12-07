@@ -1,3 +1,5 @@
+"""Pydantic API models (JobCreated, JobStatus, ProgressEvent, ...)."""
+
 from __future__ import annotations
 
 from datetime import datetime

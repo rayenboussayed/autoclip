@@ -1,3 +1,5 @@
+"""Disk cache for Whisper transcripts on the nominal clock (resume support)."""
+
 from __future__ import annotations
 
 import json

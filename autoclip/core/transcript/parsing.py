@@ -1,3 +1,5 @@
+"""SRT/JSON parsing and downloaded-subtitle handling for the transcript pipeline."""
+
 from __future__ import annotations
 
 import json

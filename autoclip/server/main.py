@@ -1,3 +1,5 @@
+"""FastAPI application factory, lifespan evictor, CORS and OpenTelemetry wiring."""
+
 from __future__ import annotations
 
 import asyncio
