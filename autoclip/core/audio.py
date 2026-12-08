@@ -93,6 +93,8 @@ def enhance_audio(src: Path, start: float, dur: float, threads: int, *, enhance:
     active = db > np.percentile(db, 95) - 25  # speech frames only
     n = int(AUDIO_SR * 0.02)
     frames = (x[: len(db) * n] if len(x) >= len(db) * n else np.resize(x, len(db) * n)).reshape(len(db), n)[active]
+    if frames.size == 0:
+        return x  # no speech frames detected: leave the level untouched
     rms_db = 20 * np.log10(np.sqrt(np.mean(frames**2)) + 1e-9)
     x = x * np.float32(10 ** (float(np.clip(AUDIO_TARGET_DBFS - rms_db, -12, 24)) / 20))
     knee, ceiling = 0.8, 0.95  # soft limiter: stays under -0.45 dBFS so AAC encoding cannot clip

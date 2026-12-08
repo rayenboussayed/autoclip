@@ -199,13 +199,20 @@ def _release_whisper(model: Any | None) -> None:
         release_allocations()
 
 
-def _map_local_time(t: float, pieces: Sequence[tuple[float, float, float]]) -> tuple[float, float]:
-    """Map a time inside a concatenated chunk to absolute playback and source times."""
+def _map_local_time(t: float, pieces: Sequence[tuple[float, float, float]], *, at_end: bool = False) -> tuple[float, float]:
+    """Map a time inside a concatenated chunk to absolute playback and source times.
+
+    ``at_end`` says the time is the END of a word/segment: a time exactly on a piece boundary then
+    belongs to the previous piece (it closes it), while a START on the boundary opens the next one.
+    """
     offset = 0.0
     for index, (source_start, source_end, optimized_start) in enumerate(pieces):
         width = source_end - source_start
         limit = offset + width
-        if index != len(pieces) - 1 and t > limit:
+        # A start sitting exactly on a boundary belongs to the next piece, an end to this one;
+        # otherwise a boundary sample is silently attributed to the wrong side of the cut.
+        on_boundary = t > limit if at_end else t >= limit
+        if index != len(pieces) - 1 and on_boundary:
             offset = limit
             continue
         local = min(max(t - offset, 0.0), width)
@@ -342,7 +349,7 @@ class WhisperSession:
                     word_rows = []
                     for word in seg.words or []:
                         playback_start, source_start = _facade._map_local_time(float(word.start), pieces)
-                        playback_end, source_end = _facade._map_local_time(float(word.end), pieces)
+                        playback_end, source_end = _facade._map_local_time(float(word.end), pieces, at_end=True)
                         word_rows.append(
                             {
                                 "start": playback_start,
@@ -353,7 +360,7 @@ class WhisperSession:
                             }
                         )
                     playback_start, source_start = _facade._map_local_time(float(seg.start), pieces)
-                    playback_end, source_end = _facade._map_local_time(float(seg.end), pieces)
+                    playback_end, source_end = _facade._map_local_time(float(seg.end), pieces, at_end=True)
                     chunk_rows.append(
                         {
                             "start": playback_start,

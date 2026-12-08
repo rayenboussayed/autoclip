@@ -154,3 +154,13 @@ def test_cpu_fallback_log_names_the_selected_encoder(monkeypatch: pytest.MonkeyP
     with caplog.at_level(logging.INFO, logger="autoclip"):
         assert pick_encoder(VideoCfg(codec="h265"), "high", "Linux", allow_gpu=False).name == "libx265"
     assert "GPU disabled: using libx265 on the CPU" in caplog.text
+
+
+def test_works_returns_false_when_probe_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The except (OSError, TimeoutExpired) branch of works()."""
+    from autoclip.core import hardware as hw
+
+    enc = cpu_encoder(VideoCfg(), "medium")
+    # force a GPU-style encoder by marking hardware True is not needed; works() handles any encoder.
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    assert hw.works(enc) is False

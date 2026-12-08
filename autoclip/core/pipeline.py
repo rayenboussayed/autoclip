@@ -190,6 +190,27 @@ def _number(value: float | None) -> float | None:
     return round(value, 2) if value is not None else None
 
 
+def reached(saved_stage: str, target: str) -> bool:
+    """Whether the checkpoint has already reached (or passed) ``target``.
+
+    ``saved_stage`` is the stage recorded for this run (empty string when there is
+    no checkpoint); ``target`` is one of :data:`CHECKPOINT_STAGES`. A later
+    recorded stage counts as having reached an earlier one, so a resumed run skips
+    everything up to and including ``target``. Behaviour mirrors the former
+    inlined check exactly (including raising ``ValueError`` for an unknown target).
+    """
+    return saved_stage in CHECKPOINT_STAGES[CHECKPOINT_STAGES.index(target) :]
+
+
+def resume_selection(saved_stage: str, stored_rows: Sequence[ClipRow] | None = None) -> bool:
+    """Whether a resumed run may reuse the planned clips stored in the database.
+
+    True only when the checkpoint reached the ``"selected"`` stage *and* the
+    database actually holds planned clip rows.
+    """
+    return reached(saved_stage, "selected") and bool(stored_rows)
+
+
 def _write_clip_summaries(root: Path, stem: str, rows: Sequence[ClipRow]) -> None:
     """Write ``clips.json`` for every kind present, from the rows the database holds right now (done only).
 
@@ -343,15 +364,12 @@ def process_video(
         store.reset_pipeline()
         saved_stage = ""
 
-    def reached(target: str) -> bool:
-        return saved_stage in CHECKPOINT_STAGES[CHECKPOINT_STAGES.index(target) :]
-
     log.info("checkpoint: run=%s stage=%s", run_key[:8], saved_stage or "none")
     try:
         log.info("system health before the optimizer: %s", health_check("optimizer"))
         want_text = wants_transcript(cfg) and original_info.has_audio
         # Fused STT belongs to the first assembly; a resumed one already has its transcript.
-        build_transcript = want_text and not reached("prepared")
+        build_transcript = want_text and not reached(saved_stage, "prepared")
         selected_model = transcript_model() if build_transcript else ""
         fused = FusedStt(original_source, cfg, work, stem, want_text, selected_model, subtitle=subtitle) if build_transcript else None
         prepared = prepare_source(
@@ -368,14 +386,17 @@ def process_video(
             log.info("using the optimized source %s (%.2fs)", safe_path_text(prepared.path), prepared.info.duration)
         store.set_checkpoint(run_key, "prepared")
 
-        cuts = detect_scenes(src, info, cancel=cancel) if cc.mode != "ranges" and "raw" not in cc.kinds else []
+        # Scene boundaries are only needed for selecting kinds (short/long); "raw" renders the whole
+        # source and never uses them. Keep detecting whenever a selecting kind is present.
+        selecting_kinds = {"short", "long"} & set(cc.kinds)
+        cuts = detect_scenes(src, info, cancel=cancel) if cc.mode != "ranges" and selecting_kinds else []
         if cancel is not None:
             cancel.check()
         log.info("system health before transcript: %s", health_check("transcript"))
         # A sidecar/cached transcript is still read under skip.stt (selection and titles may use it),
         # but a fresh STT pass only happens when wants_transcript allows it.
         load_transcript = needs_text(cfg) or wants_transcript(cfg)
-        if reached("transcribed") and store.light_segments():
+        if reached(saved_stage, "transcribed") and store.light_segments():
             have_text = True
             log.info("checkpoint: reusing the stored transcript")
         else:
@@ -407,16 +428,18 @@ def process_video(
         raw_jobs: list[RenderJob] = []
         needs = 0
         raw_needs = 0
-        resume_selected = reached("selected")
+        resume_selected = reached(saved_stage, "selected")
         stored_rows = store.clips() if resume_selected else []
-        resume_selection = resume_selected and bool(stored_rows)
-        if resume_selection:
+        resume_sel = resume_selection(saved_stage, stored_rows)
+        if resume_sel:
             log.info("checkpoint: reusing %d planned clips", len(stored_rows))
-        # De-duplicate locally: cc.kinds still drives scene detection and preset validation.
+        # "raw" is always rendered (the full silence-removed source) in addition to the user's kinds;
+        # it is injected here, after de-duplication, so a user who lists "raw" does not get two passes.
+        # cc.kinds is left untouched so scene detection and preset validation still see the configured kinds.
         kinds = list(dict.fromkeys((*cc.kinds, "raw")))
         for kind in kinds:
             kcfg = cc.kind(kind)
-            if resume_selection:
+            if resume_sel:
                 planned = [
                     (
                         row["id"],

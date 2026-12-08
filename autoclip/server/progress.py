@@ -27,6 +27,16 @@ class ProgressManager:
     def bind_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
         self._loop = loop
 
+    def ensure_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind ``loop`` when none is bound yet (or the bound one is closed).
+
+        The lifespan binds the app's loop, but some client paths never run it; a job task then
+        binds lazily so progress delivery does not depend on the lifespan having run. A closed
+        loop can no longer schedule callbacks, so it is replaced.
+        """
+        if self._loop is None or self._loop.is_closed():
+            self._loop = loop
+
     async def register(self, job_id: str, ws: SocketLike) -> None:
         await ws.accept()
         async with self._lock:

@@ -1037,6 +1037,34 @@ def test_map_local_time_advances_across_pieces() -> None:
     assert transcript._map_local_time(15.0, pieces) == (15.0, 35.0)
 
 
+def test_map_local_time_a_piece_boundary_belongs_to_the_next_piece() -> None:
+    """A start exactly on a piece's end maps to the start of the next piece, never to the previous tail."""
+    pieces = [(0.0, 10.0, 0.0), (20.0, 30.0, 10.0)]
+    assert transcript._map_local_time(10.0, pieces) == (10.0, 20.0)
+
+
+def test_map_local_time_an_end_on_a_boundary_closes_the_previous_piece() -> None:
+    """An END exactly on a piece's end stays at the end of that piece instead of stretching across the cut."""
+    pieces = [(0.0, 10.0, 0.0), (20.0, 30.0, 10.0)]
+    assert transcript._map_local_time(10.0, pieces, at_end=True) == (10.0, 10.0)
+
+
+def test_map_local_time_a_middle_boundary_uses_the_accumulated_offset() -> None:
+    """With three unequal pieces, a time on a middle boundary maps to the next piece's start on both clocks."""
+    pieces = [(100.0, 104.0, 0.0), (200.0, 207.0, 4.0), (300.0, 305.0, 11.0)]
+    # Widths are 4, 7, 5: the second boundary sits at chunk time 11.0.
+    assert transcript._map_local_time(4.0, pieces) == (4.0, 200.0)
+    assert transcript._map_local_time(11.0, pieces) == (11.0, 300.0)
+
+
+def test_map_local_time_beyond_every_piece_clamps_to_the_last_piece_end() -> None:
+    """An out-of-range time clamps to the end of the last piece; (0.0, 0.0) is only the empty-pieces sentinel."""
+    pieces = [(0.0, 10.0, 100.0), (20.0, 30.0, 110.0)]
+    assert transcript._map_local_time(99.0, pieces) == (120.0, 30.0)
+    assert transcript._map_local_time(20.0, pieces) == (120.0, 30.0)
+    assert transcript._map_local_time(99.0, []) == (0.0, 0.0)
+
+
 def test_language_is_detected_once_and_reused_across_chunks(
     media: Media, monkeypatch: pytest.MonkeyPatch, info: MediaInfo, tmp_path: Path
 ) -> None:
@@ -1126,3 +1154,24 @@ def test_cap_cpu_model_keeps_custom_names_and_small_picks(monkeypatch: pytest.Mo
     monkeypatch.setattr("autoclip.core.derive.policy.detect_cpu_count", lambda: 16)
     monkeypatch.setattr("autoclip.core.derive.policy.free_ram_mb", lambda: 16384.0)
     assert transcript._cap_cpu_model("large-v3") == "small"  # even on an ample host, a GPU fallback stays cheap
+
+
+def test_get_transcript_with_skip_stt_survives_a_machine_too_small_for_whisper(
+    media: Media, tmp_path: Path, store: Store, info: MediaInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """skip.stt means no Whisper loads, so the RAM fit must never fail the run (only the cache key needs a name)."""
+    from autoclip.core.errors import AutoclipError
+    from autoclip.core.transcript import cache as cache_mod
+
+    video = bare_media(media, tmp_path)
+
+    def no_room() -> str:
+        raise AutoclipError("less than 400MB of RAM is usable; refusing to load a Whisper model")
+
+    monkeypatch.setattr(cache_mod, "transcript_model", no_room)
+    cfg = make_cfg(media, tmp_path / "out", source=video, skip={"stt": True})
+    assert not get_transcript(video, cfg, tmp_path, store, info, need_text=True)
+    # Without skip.stt the same condition is still a hard error.
+    cfg = make_cfg(media, tmp_path / "out2", source=video)
+    with pytest.raises(AutoclipError, match="400MB"):
+        get_transcript(video, cfg, tmp_path, store, info, need_text=True)

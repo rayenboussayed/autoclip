@@ -7,12 +7,13 @@ cached arrays) lives on disk; callers load only the rows they need so RAM stays 
 from __future__ import annotations
 
 import io
+import logging
 import sqlite3
 import time
 import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TypedDict, TypeVar, cast
 
@@ -22,6 +23,8 @@ from numpy.typing import NDArray
 from .derive.constants import CACHE_DISK_MB
 from .models import Moment, Segment, Word
 from .resources import MB, ResourceMonitor
+
+log = logging.getLogger("autoclip")
 
 _DType = TypeVar("_DType", bound=np.generic)
 
@@ -73,9 +76,25 @@ CHECKPOINT_STAGES = ("prepared", "transcribed", "selected", "rendered")
 class Store:
     """The SQLite database: transcript, clip results and cached blobs."""
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """``BEGIN IMMEDIATE`` ... ``COMMIT`` around a block (rolled back on error)."""
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            try:
+                self.conn.execute("ROLLBACK")
+            except sqlite3.Error as err:
+                # The rollback can fail when the connection is gone; the original error below matters more.
+                log.debug("transaction: rollback failed: %s", err)
+            raise
+        self.conn.execute("COMMIT")
+
     def __init__(self, path: Path, fresh: bool = False, cache_kb: int = 16384) -> None:
         """Open the database, optionally deleting any previous one (and its WAL/SHM files) first."""
         self.path = path
+        self._closed = False
         if fresh:
             for suffix in ("", "-wal", "-shm", "-journal"):
                 Path(f"{path}{suffix}").unlink(missing_ok=True)
@@ -97,21 +116,20 @@ class Store:
         if "peak_rss" not in columns:
             self.conn.execute("ALTER TABLE clips ADD COLUMN peak_rss INTEGER NOT NULL DEFAULT 0")
 
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """``BEGIN IMMEDIATE`` ... ``COMMIT`` around a block (rolled back on error)."""
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-        self.conn.execute("COMMIT")
-
     def close(self) -> None:
-        """Checkpoint the WAL (so the file shrinks) and close."""
-        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        """Checkpoint the WAL (so the file shrinks) and close (idempotent)."""
+        if self._closed:
+            return
+        self._closed = True
+        with suppress(sqlite3.Error):
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         self.conn.close()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     # -- checkpoints ----------------------------------------------------------------------------
     def checkpoint(self) -> tuple[str, str]:
@@ -185,7 +203,13 @@ class Store:
         return [(r["start"], r["end"], r["text"], bool(r["boundary"])) for r in rows]
 
     def segment_text(self, i: int, j: int) -> str:
-        """Joined text of segments ``i..j`` (inclusive)."""
+        """Joined text of segments ``i..j`` (inclusive).
+
+        Guards against inverted or negative ranges, which SQLite's ``BETWEEN`` would
+        otherwise silently turn into a (possibly wrong) partial result.
+        """
+        if i < 0 or j < 0 or i > j:
+            return ""
         rows = self.conn.execute("SELECT text FROM segments WHERE id BETWEEN ? AND ? ORDER BY id", (i, j))
         return " ".join(r["text"] for r in rows)
 
@@ -323,7 +347,7 @@ class MemoryLRU:
     def resize(self, budget: int) -> None:
         """Set a new budget, evicting immediately if it shrank."""
         self.budget = budget
-        while self.size > budget:
+        while self._items and self.size > budget:
             self.size -= len(self._items.popitem(last=False)[1])
 
 

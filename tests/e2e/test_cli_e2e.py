@@ -102,7 +102,13 @@ def test_manifest_video_renders_short_and_long_clips(
     config = pipeline_config(pipeline_dir / "out", source, subtitle, LADDER_CLIPS)
     result = e2e_run.execute(f"pipeline_{vid}_level{ladder_level}", config, timeout=LADDER_TIMEOUT).require_ok()
     clips = {kind: read_clips(pipeline_dir / "out" / kind / source.stem) for kind in ("short", "long")}
-    assert [len(rows) for rows in clips.values()] == [1, 1], clips
+    # The ladder uses the built-in profiles: derive the expected counts instead of hardcoding them.
+    from autoclip.core.config import ClipsCfg  # noqa: PLC0415
+
+    defaults = ClipsCfg()
+    expected = {"short": defaults.short.count, "long": defaults.long.count}
+    assert [len(rows) for rows in clips.values()] == [expected["short"], expected["long"]], clips
+    expected_total = expected["short"] + expected["long"] + defaults.raw.count  # raw is always exported
     for kind, rows in clips.items():
         clip = rows[0]
         assert clip["scene"] == "best", clip
@@ -140,7 +146,7 @@ def test_manifest_video_renders_short_and_long_clips(
     problems = record_level(download_cache, entry.url, ladder_level, summary)
     assert not problems, f"level {ladder_level} of {vid} differs from the previous level: {problems}"
     assert result.log_path is not None
-    assert "finished: 3 clip(s) done, 0 failed" in result.log_path.read_text(encoding="utf-8")
+    assert f"finished: {expected_total} clip(s) done, 0 failed" in result.log_path.read_text(encoding="utf-8")
 
 
 def test_download_only_saves_the_original_subtitles_and_metadata(downloaded_bbc: DownloadedMedia, bbc_entry: ManifestEntry) -> None:

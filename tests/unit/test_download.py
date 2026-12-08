@@ -1894,3 +1894,35 @@ def test_an_unreadable_cache_entry_is_a_miss_not_a_crash(media: Media, dl_factor
     monkeypatch.setattr(download_originals, "probe", broken_probe)
     assert download_module._exact_media(dl.root, "Entry [u8] [137+140] [10-20s]", (10.0, 20.0)) is None
     assert not cached.exists()  # the unusable entry was removed
+
+
+def test_wrap_ytdl_error_keeps_download_error() -> None:
+    """A ``DownloadError`` passes through unchanged."""
+    original = DownloadError("boom")
+    assert download_core._wrap_ytdl_error(original) is original
+
+
+def test_wrap_ytdl_error_wraps_other_exceptions() -> None:
+    """Any other exception becomes a ``DownloadError`` carrying its type and message."""
+    wrapped = download_core._wrap_ytdl_error(ValueError("nope"))
+    assert isinstance(wrapped, DownloadError)
+    assert "ValueError" in str(wrapped) and "nope" in str(wrapped)
+
+
+def test_trim_to_range_cuts_the_requested_window(media: Media, tmp_path: Path) -> None:
+    """``_trim_to_range`` delegates to ``trim_video`` and produces a shorter file."""
+    src = tmp_path / "src.mp4"
+    src.write_bytes(media.video.read_bytes())
+    dst = tmp_path / "dst.mp4"
+    download_core._trim_to_range(src, dst, (2.0, 8.0))
+    assert dst.is_file() and dst.stat().st_size > 0
+
+
+def test_a_candidate_that_returns_nothing_is_skipped_then_reported(media: Media, dl_factory: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The defensive branch: a candidate that neither succeeds nor errors is skipped and the final error is raised."""
+    dl = dl_factory()
+    monkeypatch.setattr(dl, "_try_candidate", lambda *a, **k: (None, None))
+    temporary = media.video.parent / "sweep-tmp"
+    temporary.mkdir(exist_ok=True)
+    with pytest.raises(DownloadError):
+        dl._media({}, dl.cfg.download, media.video.parent, "name", None, temporary, [Choice("137")])

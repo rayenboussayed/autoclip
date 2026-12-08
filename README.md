@@ -563,7 +563,7 @@ silence-removed videos and adds the `raw` preset; see `CHANGELOG.md` → `[4.0.4
 config keys, the default `both` output and all existing caches are unchanged. The 4.0.5 release makes the `raw/`
 export unconditional (both a captioned render and an uncaptioned copy with a full-transcript `.srt`), resumes a
 restarted run from its last checkpoint (`--fresh` starts over), and makes `skip.caption` burn-only while `skip.stt`
-remains the only way to suppress transcription and its `.srt` sidecars; see `CHANGELOG.md` → `[4.0.5]`. The 4.0.6 release refactors internals (centralized subprocess launch, shared PCM streaming, runner retry queue, transcript facade package), hardens download/server paths (URL and cookies validation, absolute output/cache paths, atomic optimizer replacement), and reaches 100% statement/branch test coverage; see `CHANGELOG.md` → `[4.0.6]`.
+remains the only way to suppress transcription and its `.srt` sidecars; see `CHANGELOG.md` → `[4.0.5]`. The 4.0.6 release refactors internals (centralized subprocess launch, shared PCM streaming, runner retry queue, transcript facade package), hardens download/server paths (URL and cookies validation, absolute output/cache paths, atomic optimizer replacement), and reaches 100% statement/branch test coverage; see `CHANGELOG.md` → `[4.0.6]`. The 4.0.7 release continues the security/performance/docs/dependency pass: safer download filename handling (control characters and NUL bytes dropped, symlinked sidecars ignored), an empty-speech-frame guard in audio enhancement, z-score reuse in moment scoring, atomic optimizer cleanup, idempotent store close with context-manager support, fixed chunk-boundary mapping in Whisper, safer server filename handling and lock-free eviction, and dependency bumps (uvicorn, httpx); see `CHANGELOG.md` → `[4.0.7]`.
 `UPGRADING-3.0.md` covers the
 2.x → 3.0 changes and is kept as history. 4.0 was a breaking config-schema release: old config files still load
 (removed keys warn and are ignored), but their replacements moved to flags, environment variables or - for the machine
@@ -594,7 +594,7 @@ command. Metadata files (`.info.json`, thumbnail, description) are written next 
 
 ## Changelog
 
-See [`CHANGELOG.md`](CHANGELOG.md) for release-by-release notes. The current code is version `4.0.6`.
+See [`CHANGELOG.md`](CHANGELOG.md) for release-by-release notes. The current code is version `4.0.7`.
 
 ## Development
 

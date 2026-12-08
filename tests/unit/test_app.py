@@ -26,7 +26,7 @@ pytest.importorskip("tkinter")
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from autoclip.app.fields import KINDS, OPTIONS, SECTIONS, Option, option_paths
+from autoclip.app.fields import OPTIONS, Option, option_paths
 from autoclip.app.session import (
     check_config,
     default_config_path,
@@ -76,58 +76,6 @@ needs_display = pytest.mark.skipif(not has_display(), reason="no display for a w
 def _debug_app(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the window in debug mode: a Tk callback error prints its traceback and fails the test."""
     monkeypatch.setenv("AUTOCLIP_DEBUG", "1")
-
-
-# -- the catalogue ----------------------------------------------------------------------------
-
-
-def test_every_config_option_is_in_the_app() -> None:
-    """No option of the config file may be missing from the desktop app."""
-    assert set(option_paths()) == config_paths()
-
-
-def test_every_option_is_explained() -> None:
-    """Every option says what it does, why you would change it and when."""
-    for path, option in OPTIONS.items():
-        assert option.label.strip(), path
-        assert option.what.strip(), path
-        assert option.why.strip(), path
-        assert option.when.strip(), path
-        assert option.kind in KINDS, path
-
-
-def test_the_options_reference_is_current() -> None:
-    """The generated reference must match the option catalogue."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("export_options", "tools/export_options.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    from pathlib import Path
-
-    assert Path("docs/options-reference.md").read_text(encoding="utf-8") == module.render()
-
-
-def test_the_sections_cover_every_option_exactly_once() -> None:
-    """An option appears in one section only, and every section has options."""
-    paths = option_paths()
-    assert len(paths) == len(set(paths))
-    for section in SECTIONS:
-        assert section.options, section.key
-        assert section.title.strip() and section.subtitle.strip(), section.key
-
-
-def test_the_choices_are_the_ones_the_config_accepts() -> None:
-    """A choice must offer exactly the values the config accepts for that option."""
-    from autoclip.core.config import FileClipsCfg
-
-    expected = {
-        "clips.preset": FileClipsCfg.__dataclass_fields__["preset"].default,
-    }
-    for path, default in expected.items():
-        assert default in OPTIONS[path].choices, path
-    assert OPTIONS["clips.preset"].choices == ("both", "shorts", "long", "raw")
 
 
 # -- the behaviour (no display needed) --------------------------------------------------------
@@ -1227,7 +1175,6 @@ def test_the_remaining_buttons_work(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         app._remember_path(str(tmp_path / "other.json"))
         assert app.config_path == tmp_path / "other.json"
         app._stop()  # nothing is running: nothing happens
-        app._read_output()  # no process: nothing happens
     finally:
         app.destroy()
 

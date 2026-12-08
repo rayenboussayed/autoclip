@@ -4,6 +4,20 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
+## [4.0.7] — 2026-12-07 19:24:04 UTC (commit `74945c2`)
+
+- security: download filename handling now drops control characters and NUL bytes; the sidecar sweep ignores symlinked entries; server `_safe_filename` sanitises the same way (path traversal / control chars); server ZIP packaging contains symlinked paths; `Store.close()` is idempotent and supports the context-manager protocol (rollback on error, no double-close).
+
+- performance: `scene_score` accepts precomputed z-scores so features are standardised once per kind instead of per scene; Whisper chunk-boundary mapping now treats a boundary start as the next piece and a boundary end as the previous one, so a caption never stretches across removed silence; `MemoryLRU.resize` only evicts while items remain; `text_candidates` keeps an even sample across the whole transcript when a pathological transcript exceeds its cap (the tail is never unreachable).
+
+- refactor: extracted `_expand_scenes` (config), `_wrap_ytdl_error` and `_trim_to_range` (download), `_closed` guard and `transaction()` context manager (store); removed the dead `_read_output` method from the desktop app; removed the unused `blur` caption theme; `_media` is decomposed into `_range_attempt` / `_try_candidate` with one `_run_ydl` helper; `ProgressManager.ensure_loop` binds the loop lazily for job runs that skip the lifespan.
+
+- fix: audio enhancement returns the unmodified samples when no speech frames are detected (avoids a NaN/empty-array crash); optimizer cleanup now runs in a `finally` block; scene detection only runs when a selecting kind (short/long) is present; server eviction deletes files outside the registry lock so a slow rmtree cannot stall it.
+
+- fix: captions bidi reordering failure is logged at DEBUG instead of swallowed silently.
+
+- docs: the file-level download policy (`FileDownloadCfg`) stays allow/deny only - the runtime `PlatformsCfg` keeps the internal groups and settings, so the documented nine-key file schema is unchanged; AGENTS.md updated accordingly; dependency bumps (uvicorn >= 0.56, httpx >= 0.29).
+
 ## [4.0.6] — 2026-12-05 19:35:36 UTC (tag `v4.0.6`, commit `87a70a2`)
 
 - refactor: centralized subprocess launch in `autoclip/core/process.py`; shared PCM streaming helper in `autoclip/core/media.py`; extracted runner retry-queue handling in `autoclip/core/runner.py`; audio speech helper cleanup.

@@ -238,6 +238,7 @@ def _visual_order(tokens: Sequence[str], *, raqm: bool) -> list[int]:
             return list(range(len(tokens)))
         return [markers.index(part) for part in parts]
     except Exception:  # a bidi failure must never cost the caption
+        log.debug("bidi visual reordering failed; keeping logical order", exc_info=True)
         return list(range(len(tokens)))
 
 

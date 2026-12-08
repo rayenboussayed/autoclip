@@ -183,6 +183,35 @@ def test_enhance_audio_noisereduce_unavailable_falls_back(media: Media, monkeypa
     assert len(enhance_audio(media.video, 0.0, 1.0, 1)) == AUDIO_SR
 
 
+def test_enhance_audio_without_speech_frames_returns_the_decoded_window(media: Media, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No frame clears the speech threshold: the level is left untouched, with no NaN/inf introduced."""
+    monkeypatch.setattr(audio, "_noisereduce_available", lambda: False)  # deterministic: ffmpeg afftdn path
+    # A constant finite level always leaves the loudest frame active (max > p95 - 25), so the constant is NaN.
+    monkeypatch.setattr(audio, "frame_db", lambda _x: np.full(4, np.nan))
+    decoded = load_window_audio(media.video, 0.0, 1.0, 80.0, fft_denoise=True)
+    out = enhance_audio(media.video, 0.0, 1.0, 1)
+    assert len(out) == AUDIO_SR
+    assert np.array_equal(out, decoded)
+    assert np.isfinite(out).all()
+
+
+def test_enhance_audio_all_silent_input_is_returned_unchanged(tmp_path: Path) -> None:
+    """Digital silence stays finite and untouched: the level pass must never turn it into NaN/inf.
+
+    Silence has a constant finite frame level, so every frame clears the speech threshold and this
+    does not reach the ``frames.size == 0`` guard (covered by the test above); it pins the outcome.
+    """
+    wav = tmp_path / "silence.wav"
+    subprocess.run(
+        [ffmpeg_exe(), "-y", "-v", "error", "-f", "lavfi", "-i", f"anullsrc=r={AUDIO_SR}:cl=mono", "-t", "1", str(wav)],
+        check=True,
+    )
+    out = enhance_audio(wav, 0.0, 1.0, 1, denoise=False)
+    assert len(out) == AUDIO_SR
+    assert np.isfinite(out).all()
+    assert np.array_equal(out, np.zeros(AUDIO_SR, np.float32))
+
+
 def test_is_filler() -> None:
     assert is_filler("Um,", {"um"}) and is_filler("UH.", {"uh"}) and not is_filler("umbrella", {"um"})
 

@@ -95,32 +95,34 @@ class Downloader:
         self.cfg = cfg
         self.root = Path(cfg.output_dir) / ".work" / "downloads"
         self._quality = download_quality_for(cfg.quality)
-        self._YoutubeDL = yt_dlp.YoutubeDL
-        self._get_info_extractor = get_info_extractor
-        self._runtime_classes = supported_js_runtimes.value
-        self._dfxp2srt = dfxp2srt
-        self._download_range_func = download_range_func
+        self._YoutubeDL: type[Any] = yt_dlp.YoutubeDL
+        self._get_info_extractor: Callable[[str], Any] = get_info_extractor
+        self._runtime_classes: dict[str, Any] = supported_js_runtimes.value
+        self._dfxp2srt: Callable[[bytes], str] = dfxp2srt
+        self._download_range_func: Callable[..., Any] = download_range_func
 
-        self._ytdl_error = YoutubeDLError
+        self._ytdl_error: type[BaseException] = YoutubeDLError
         self._logger = _YdlLogger()
         self._settings_cache: dict[str, DownloadCfg] = {}
         self._used: set[tuple[str, str]] = set()
         platforms = cfg.download.platforms
         check_families(platforms.allow, platforms.deny, platforms.groups, platforms.settings)
         known = set(family_names())
-        self.permitted_families = {family for family in known if allowed(family, platforms.allow, platforms.deny, platforms.groups)}
+        self.permitted_families: set[str] = {
+            family for family in known if allowed(family, platforms.allow, platforms.deny, platforms.groups)
+        }
         if self.permitted_families >= known:
-            self.allowed_extractors = ["default", "end"]
+            self.allowed_extractors: list[str] = ["default", "end"]
         elif self.permitted_families == known - {GENERIC}:
             self.allowed_extractors = ["default", "-generic", "-html5", "end"]
         else:
             self.allowed_extractors = extractor_patterns(self.permitted_families)
-        self.js_runtimes = self._runtime_config()
+        self.js_runtimes: dict[str, dict[str, str]] = self._runtime_config()
         # A frozen build has no ffprobe next to its bundled ffmpeg (and a system ffmpeg would
         # inherit PyInstaller's LD_LIBRARY_PATH), so yt-dlp cannot cut a range safely there:
         # download the whole file and trim it locally with media.trim_video instead.
         frozen = bool(getattr(sys, "frozen", False))
-        self._range_supported = not frozen and bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+        self._range_supported: bool = not frozen and bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
     # -------------------------------- zero-network cache (shared across runs) -----------------
     def _prefs(self, settings: DownloadCfg) -> DownloadPrefs:
@@ -410,6 +412,86 @@ class Downloader:
 
     # ------------------------------------------------------------------ media
 
+    def _range_attempt(
+        self,
+        full: dict[str, Any],
+        settings: DownloadCfg,
+        directory: Path,
+        base: str,
+        rng: tuple[float, float],
+        temporary: Path,
+        first: Choice,
+    ) -> tuple[tuple[Path, Choice, str] | None, DownloadError | None]:
+        """Try the range download. Return ``(result, ranged_error)``.
+
+        ``result`` is the ``(media, choice, prefix)`` triple on success, ``None`` otherwise.
+        ``ranged_error`` is set when the range download failed with a ``DownloadError``.
+        A ``RateLimitError`` propagates.
+        """
+        suffix = _range_suffix(rng)
+        prefix = _prefix(base, first, suffix)
+        ranged = dict(self._media_params(settings, directory, prefix, temporary, first))
+        ranged["download_ranges"] = self._download_range_func(None, [rng])
+        ranged["force_keyframes_at_cuts"] = True
+        try:
+            self._run_ydl(ranged, _clean_info(full), True)
+            media = self._collect(directory, temporary, prefix)
+            if media is not None and self._duration_ok(media, rng):
+                return (media, first, prefix), None
+            log.warning("the %s download does not have the expected length; downloading the whole video", settings.time_range)
+            if media is not None:
+                media.unlink(missing_ok=True)
+            _empty(temporary)
+            return None, None
+        except RateLimitError:
+            _empty(temporary)
+            raise  # the platform asked to stop; the whole-video fallback must not hide it
+        except DownloadError as e:
+            log.warning("the %s range download failed (%s); trying the other candidates", settings.time_range, e)
+            _empty(temporary)
+            return None, e
+
+    def _try_candidate(
+        self,
+        choice: Choice,
+        full: dict[str, Any],
+        settings: DownloadCfg,
+        directory: Path,
+        base: str,
+        rng: tuple[float, float] | None,
+        temporary: Path,
+    ) -> tuple[tuple[Path, Choice, str] | None, DownloadError | None]:
+        """Download (or reuse) one candidate. Return ``(result, error)``.
+
+        ``result`` is the ``(media, choice, prefix)`` triple on success. ``error`` is set on
+        failure. A ``RateLimitError`` propagates.
+        """
+        suffix = _range_suffix(rng)
+        prefix = _prefix(base, choice, suffix)
+        try:
+            cached = _exact_media(directory, prefix, rng)
+            if cached is not None:  # a different candidate was downloaded by an earlier run
+                return (cached, choice, prefix), None
+            self._run_ydl(self._media_params(settings, directory, prefix, temporary, choice), _clean_info(full), True)
+            media = self._collect(directory, temporary, prefix)
+            if media is None:
+                raise DownloadError(f"yt-dlp did not save a video file for {prefix}")
+            if rng is None:
+                return (media, choice, prefix), None
+            target = directory / f"{prefix}.mkv"
+            try:
+                _trim_to_range(media, target, rng)
+            except AutoclipError as e:
+                media.unlink(missing_ok=True)
+                target.unlink(missing_ok=True)
+                raise DownloadError(f"cannot cut {settings.time_range} out of the downloaded video: {e}") from e
+            media.unlink(missing_ok=True)
+            return (target, choice, prefix), None
+        except RateLimitError:
+            raise  # the platform asked to stop; trying another format would ignore it
+        except Exception as e:  # every failure of a candidate costs nothing but the candidate
+            return None, _wrap_ytdl_error(e)
+
     def _media(
         self,
         full: dict[str, Any],
@@ -433,27 +515,9 @@ class Downloader:
         ranged_error: DownloadError | None = None
         if rng is not None and self._range_supported:
             first = candidates[0]
-            prefix = _prefix(base, first, suffix)
-            ranged = dict(self._media_params(settings, directory, prefix, temporary, first))
-            ranged["download_ranges"] = self._download_range_func(None, [rng])
-            ranged["force_keyframes_at_cuts"] = True
-            try:
-                with self._YoutubeDL(ranged) as ydl:
-                    self._call(ydl.process_ie_result, _clean_info(full), download=True)
-                media = self._collect(directory, temporary, prefix)
-                if media is not None and self._duration_ok(media, rng):
-                    return media, first, prefix
-                log.warning("the %s download does not have the expected length; downloading the whole video", settings.time_range)
-                if media is not None:
-                    media.unlink(missing_ok=True)
-                _empty(temporary)
-            except RateLimitError:
-                _empty(temporary)
-                raise  # the platform asked to stop; the whole-video fallback must not hide it
-            except DownloadError as e:
-                ranged_error = e
-                log.warning("the %s range download failed (%s); trying the other candidates", settings.time_range, e)
-                _empty(temporary)
+            result, ranged_error = self._range_attempt(full, settings, directory, base, rng, temporary, first)
+            if result is not None:
+                return result
         # The range attempt already failed this exact format id; when there is another candidate to try,
         # skip straight to it (a single-candidate URL keeps the old whole-video recovery instead).
         skipped = candidates[0].format_id if ranged_error is not None and len(candidates) > 1 else None
@@ -462,43 +526,24 @@ class Downloader:
         for choice in candidates:
             if choice.format_id == skipped:  # the range attempt already proved this exact format id unusable
                 continue
-            prefix = _prefix(base, choice, suffix)
-            cached = _exact_media(directory, prefix, rng)
-            if cached is not None:  # a different candidate was downloaded by an earlier run
-                return cached, choice, prefix
-            try:
-                with self._YoutubeDL(self._media_params(settings, directory, prefix, temporary, choice)) as ydl:
-                    self._call(ydl.process_ie_result, _clean_info(full), download=True)
-                media = self._collect(directory, temporary, prefix)
-                if media is None:
-                    raise DownloadError(f"yt-dlp did not save a video file for {prefix}")
-                if rng is None:
-                    return media, choice, prefix
-                target = directory / f"{prefix}.mkv"
-                try:
-                    trim_video(media, target, rng[0], rng[1])
-                except AutoclipError as e:
-                    media.unlink(missing_ok=True)
-                    target.unlink(missing_ok=True)
-                    raise DownloadError(f"cannot cut {settings.time_range} out of the downloaded video: {e}") from e
-                media.unlink(missing_ok=True)
-                return target, choice, prefix
-            except RateLimitError:
-                raise  # the platform asked to stop; trying another format would ignore it
-            except Exception as e:  # every failure of a candidate costs nothing but the candidate
-                wrapped = e if isinstance(e, DownloadError) else DownloadError(f"{type(e).__name__}: {e}")
-                attempted.append(f"{choice.format_id} ({wrapped})")
-                last_error = wrapped
-                remaining = [c for c in candidates if c.format_id not in {choice.format_id, skipped}]
-                if remaining:
-                    log.warning(
-                        "the media format %s failed (%s); trying the next best format (%s)",
-                        choice.format_id,
-                        wrapped,
-                        remaining[0].format_id,
-                    )
-                    _empty(temporary)
-                    continue
+            result, error = self._try_candidate(choice, full, settings, directory, base, rng, temporary)
+            if result is not None:
+                return result
+            if error is None:  # cached-hit path returns a result, so this should not happen
+                continue
+            wrapped = error
+            attempted.append(f"{choice.format_id} ({wrapped})")
+            last_error = wrapped
+            remaining = [c for c in candidates if c.format_id not in {choice.format_id, skipped}]
+            if remaining:
+                log.warning(
+                    "the media format %s failed (%s); trying the next best format (%s)",
+                    choice.format_id,
+                    wrapped,
+                    remaining[0].format_id,
+                )
+                _empty(temporary)
+                continue
         if len(attempted) == 1:  # keep the original failure for the single candidate that was tried
             raise last_error if last_error is not None else DownloadError("download failed")
         joined = "; ".join(attempted)
@@ -541,8 +586,7 @@ class Downloader:
             info = _clean_info(full)
             self._apply_plan(info, plan)
             params = self._sidecar_params(settings, directory, prefix, temporary, choice, plan)
-            with self._YoutubeDL(params) as ydl:
-                self._call(ydl.process_ie_result, info, download=True)
+            self._run_ydl(params, info, True)
             self._sweep(temporary, directory, prefix)
         except RateLimitError:
             raise
@@ -593,7 +637,8 @@ class Downloader:
     def _sweep(self, temporary: Path, directory: Path, prefix: str) -> None:
         """Move sidecars yt-dlp left in the temporary folder into the cache (best effort)."""
         for item in temporary.iterdir():
-            if not item.is_file() or not item.name.startswith(f"{prefix}.media."):
+            # Never follow a symlink that a hostile archive could have dropped in the temp folder.
+            if item.is_symlink() or not item.is_file() or not item.name.startswith(f"{prefix}.media."):
                 continue
             rest = item.name[len(prefix) + len(".media.") :]
             ext = item.suffix.lower().lstrip(".")
@@ -653,8 +698,7 @@ class Downloader:
         params["extract_flat"] = "in_playlist"
         params["noplaylist"] = not all_entries
         params["playlistend"] = limit if limit is not None else (PLAYLIST_MAX_VIDEOS if all_entries else 1)
-        with self._YoutubeDL(params) as ydl:
-            info = self._call(ydl.extract_info, url, download=False)
+        info = self._run_ydl(params, url, False)
         if not isinstance(info, dict):
             raise DownloadError(f"yt-dlp returned no information about {url}")
         items = info.get("entries") if info.get("_type") in ("playlist", "multi_video") else None
@@ -676,8 +720,7 @@ class Downloader:
         item = copy.deepcopy(entry)
         item["_type"] = "url" if item.get("_type") in (None, "video") else item["_type"]
         item["url"] = url
-        with self._YoutubeDL(self._base_params(settings)) as ydl:
-            info = self._call(ydl.process_ie_result, item, download=False)
+        info = self._run_ydl(self._base_params(settings), item, False)
         if not isinstance(info, dict):
             raise DownloadError(f"yt-dlp returned no information about {url}")
         return info
@@ -717,7 +760,9 @@ class Downloader:
             "sleep_interval": DOWNLOAD_PAUSE_MIN_SECONDS,
             "max_sleep_interval": DOWNLOAD_PAUSE_MAX_SECONDS,
             "allowed_extractors": list(self.allowed_extractors),
-            "js_runtimes": copy.deepcopy(self.js_runtimes),
+            # Each runtime's options are a flat dict of strings (yt-dlp's js_runtimes contract),
+            # so copying one level per entry is equivalent to a deepcopy.
+            "js_runtimes": {name: dict(value) for name, value in self.js_runtimes.items()},
             "ffmpeg_location": bundled_ffmpeg_exe() if getattr(sys, "frozen", False) else ffmpeg_exe(),
         }
         if settings.cookies:
@@ -772,6 +817,17 @@ class Downloader:
             "infojson": safe,
         }
 
+    def _run_ydl(self, params: dict[str, Any], info: Any, download: bool) -> Any:
+        """Run one yt-dlp pass inside its context manager and return its result.
+
+        Centralises the ``with self._YoutubeDL(params) as ydl:`` blocks: a URL string is
+        extracted with ``extract_info``; anything else is processed with ``process_ie_result``.
+        """
+        with self._YoutubeDL(params) as ydl:
+            if isinstance(info, str):
+                return self._call(ydl.extract_info, info, download=download)
+            return self._call(ydl.process_ie_result, info, download=download)
+
     def _call(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Call yt-dlp and translate its errors into :class:`RateLimitError`/:class:`DownloadError`."""
         try:
@@ -810,3 +866,17 @@ class Downloader:
                 return {name: {}}
         log.warning("no JavaScript runtime found: YouTube may not offer every format (install deno or node)")
         return {}
+
+
+def _wrap_ytdl_error(exc: BaseException) -> DownloadError:
+    """Normalise any yt-dlp failure into a ``DownloadError`` for the candidate loop."""
+    return exc if isinstance(exc, DownloadError) else DownloadError(f"{type(exc).__name__}: {exc}")
+
+
+def _trim_to_range(media: Path, target: Path, rng: tuple[float, float]) -> None:
+    """Cut ``rng`` out of ``media`` into ``target`` using the shared media trimmer.
+
+    Extracted from ``Downloader._media`` so the cut step can be tested and reused
+    independently of the candidate fallback loop.
+    """
+    trim_video(media, target, rng[0], rng[1])

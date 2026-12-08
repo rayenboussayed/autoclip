@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import threading
@@ -14,6 +15,8 @@ from typing import Any
 from ..core.config import JsonValue
 from .config import get_settings
 from .schemas import JobState
+
+log = logging.getLogger("autoclip")
 
 
 def job_zip_path(job_id: str) -> Path:
@@ -103,10 +106,15 @@ class JobRegistry:
     def evict_expired(self, ttl_seconds: int) -> None:
         now = time.time()
         with self._lock:
-            expired = [jid for jid, j in self._jobs.items() if j.finished_at and now - j.finished_at > ttl_seconds]
-            for jid in expired:
-                j = self._jobs.pop(jid)
+            expired_ids = [jid for jid, j in self._jobs.items() if j.finished_at and now - j.finished_at > ttl_seconds]
+            expired_jobs = [self._jobs.pop(jid) for jid in expired_ids]
+        # Delete files outside the lock so a slow rmtree never stalls the registry. One job's
+        # failure must not skip the files of the others.
+        for j in expired_jobs:
+            try:
                 self._delete_job_files(j)
+            except OSError as exc:
+                log.warning("could not delete the files of expired job %s: %s", j.job_id, exc)
 
     def active_count(self) -> int:
         """Jobs still queued or running (what a new POST would have to fit behind)."""

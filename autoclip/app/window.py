@@ -487,11 +487,6 @@ class AutoclipApp(tk.Tk):
         self.stop_button.configure(state="normal")
         self._set_status("Running...")
 
-    def _read_output(self) -> None:
-        """Forward the output of the pipeline to the log window."""
-        # Output is produced by the worker thread through self._lines directly; nothing to read here.
-        return
-
     def _run_worker(
         self,
         config_path: Path,

@@ -71,10 +71,26 @@ def _file_config(job: Job, custom: dict[str, JsonValue] | None) -> dict[str, Jso
 
 
 def _collect_outputs(output_dir: Path) -> list[Path]:
-    """Clip paths from every ``clips.json`` plus all uncaptioned derivatives under ``output_dir``."""
+    """Clip paths from every ``clips.json`` plus all uncaptioned derivatives under ``output_dir``.
+
+    Every candidate is resolved and checked against ``output_dir`` so a crafted ``clips.json``
+    entry (or a symlink inside the tree) cannot escape the job folder. Symlinks are followed
+    only when their target stays inside ``output_dir``.
+    """
+    root = output_dir.resolve()
     outputs: list[Path] = []
     for index_path in sorted(output_dir.rglob("clips.json")):
-        if ".work" in index_path.relative_to(output_dir).parts:
+        try:
+            relative_index = index_path.relative_to(output_dir)
+        except ValueError:
+            continue
+        if ".work" in relative_index.parts:
+            continue
+        # Refuse index files that are themselves symlinks pointing outside the tree.
+        try:
+            if not index_path.resolve().is_relative_to(root):
+                continue
+        except (OSError, RuntimeError):  # resolve(): a missing target or a symlink loop
             continue
         try:
             rows = json.loads(index_path.read_text(encoding="utf-8"))
@@ -86,12 +102,27 @@ def _collect_outputs(output_dir: Path) -> list[Path]:
             file_name = row if isinstance(row, str) else (row.get("file") if isinstance(row, dict) else None)
             if file_name:
                 # Containment check: prevent path traversal via crafted clips.json "file" values.
-                clip_path = (index_path.parent / str(file_name)).resolve()
-                if clip_path.is_file() and clip_path.is_relative_to(output_dir.resolve()):
+                try:
+                    clip_path = (index_path.parent / str(file_name)).resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if clip_path.is_file() and clip_path.is_relative_to(root):
                     outputs.append(clip_path)
     for derivative in sorted(output_dir.rglob("*_uncaptioned.mp4")):
-        if ".work" not in derivative.relative_to(output_dir).parts:
-            outputs.append(derivative)
+        try:
+            relative = derivative.relative_to(output_dir)
+        except ValueError:
+            continue
+        if ".work" in relative.parts:
+            continue
+        try:
+            resolved = derivative.resolve()
+        except (OSError, RuntimeError):
+            continue
+        # The ZIP never archives through a symlink, so the API must not list one either.
+        if derivative.is_symlink() or not resolved.is_relative_to(root):
+            continue
+        outputs.append(resolved)
     return outputs
 
 
@@ -239,12 +270,27 @@ def zip_outputs(job: Job) -> Path:
     when the same source produced both a short and a long clip.
     """
     zip_path = job_zip_path(job.job_id)
+    root = job.output_dir.resolve()
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(job.output_dir.rglob("*")):
-            relative = path.relative_to(job.output_dir)
-            if path.is_file() and ".work" not in relative.parts:
-                try:
-                    zf.write(path, arcname=str(relative))
-                except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
-                    log.warning("could not add %s to job %s zip: %s", path, job.job_id, exc)
+            try:
+                relative = path.relative_to(job.output_dir)
+            except ValueError:
+                continue
+            if not path.is_file() or ".work" in relative.parts:
+                continue
+            # Containment: skip symlinks (and anything else) whose target escapes the job folder.
+            try:
+                if not path.resolve().is_relative_to(root):
+                    continue
+                # Never archive through a symlink, even one that stays inside the tree: a symlink
+                # can be retargeted between enumeration and write, so only real files are archived.
+                if path.is_symlink():
+                    continue
+            except (OSError, RuntimeError):  # resolve(): a missing target or a symlink loop
+                continue
+            try:
+                zf.write(path, arcname=str(relative))
+            except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                log.warning("could not add %s to job %s zip: %s", path, job.job_id, exc)
     return zip_path

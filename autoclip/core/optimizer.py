@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -448,10 +449,17 @@ def assemble_optimized(
         if rc != 0 or not tmp.exists():
             tmp.unlink(missing_ok=True)
             raise AutoclipError("cannot concatenate the optimized video chunks")
-    atomic_write_bytes(target, tmp.read_bytes())
-    tmp.unlink(missing_ok=True)
+    try:
+        atomic_write_bytes(target, tmp.read_bytes())
+    finally:
+        # Cleanup must never mask the real error (a sharing violation on Windows would raise here).
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+    # Only drop the committed segments once the final file exists: if the write failed they are
+    # still resumable and re-encoding them could cost hours.
     for pattern in segment_root.glob("*.mp4"):
-        pattern.unlink()
+        with contextlib.suppress(OSError):
+            pattern.unlink()
     shutil.rmtree(segment_root, ignore_errors=True)
     manifest = {
         "schema": _SCHEMA,

@@ -17,6 +17,7 @@ from ..derive.constants import (
     ENHANCE_SNR_THRESHOLD_DB,
     HALLUCINATION_SILENCE_THRESHOLD,
 )
+from ..derive.policy import whisper_model_for
 from ..errors import AutoclipError
 from ..events import Cancelled, CancelToken
 from ..log import traced
@@ -25,7 +26,7 @@ from ..models import MediaInfo, Segment, Word
 from ..store import Store
 from .constants import TRANSCRIPT_CACHE_FORMAT
 from .parsing import _map_segments, load_transcript_file, to_segments
-from .whisper import transcript_model
+from .whisper import asr_device, transcript_model
 
 log = logging.getLogger("autoclip")
 
@@ -152,7 +153,17 @@ def get_transcript(
         if downloaded:
             store.put_segments(_remap_segments(downloaded, timeline))
             return True
-    selected_model = model_name_override or transcript_model()
+    if model_name_override:
+        selected_model = model_name_override
+    elif cfg.skip.stt:
+        # No Whisper will load, so the RAM fit must not be able to fail the run: the cache key
+        # only needs a stable model name.
+        try:
+            selected_model = transcript_model()
+        except AutoclipError:
+            selected_model = whisper_model_for(asr_device())
+    else:
+        selected_model = transcript_model()
     cache_file, key = work_dir / f"{stem}.transcript.json", _cache_key(cache_src, selected_model, cutmap, enhance=not cfg.skip.denoise)
     partial = work_dir / f"{stem}.transcript.partial.jsonl"
     segments = _load_cached_transcript(cache_file, key)

@@ -19,7 +19,7 @@ render (enhance audio, cut pauses/fillers, layout, burn captions, encode on GPU 
 * Runs on Linux, macOS and Windows, Python >= 3.11 (developed and verified on 3.12). No system ffmpeg required.
 * Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Tk) and `server` (the optional
   FastAPI/WebSocket service).
-* Version 4.0.6 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~12,000 lines of
+* Version 4.0.7 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~12,000 lines of
   package code across `core`/`cli`/`app`/`server`, ~14,400 lines of tests (100% statement + branch coverage).
 
 ## 2. Commands
@@ -243,7 +243,7 @@ main()
       scan_audio -> optimized source if silence is worth removing (`optimizer.py`)
                     (fresh assembly: each 5-min chunk transcribed after its segments commit, partial saved in
                      {stem}.transcript.partial.jsonl; reused assembly: no fused STT)
-      detect_scenes (the cut boundaries feed moment selection; nothing is stored)
+      detect_scenes (only when a selecting kind short/long is present and mode != ranges; boundaries feed moment selection; nothing is stored)
       get_transcript(..., needs_text or wants) sidecar file | downloaded subtitle | disk cache | faster-whisper
                                              (5 min chunks, or the fused pass replayed from the partial) -> SQLite;
                                              subtitles follow the video's original language; consent is always auto;
@@ -447,8 +447,9 @@ with the other internal fields by `REMOVED_KEYS`). `mode` (`performance`/`resour
 free RAM in `to_config`; never accepted from the file, the environment or the command line). `KindCfg` = `count`, `min_seconds`,
 `max_seconds`, `aspect`, `ranges` (no `target_seconds` in 4.0). `SkipCfg` = `stt`, `denoise`, `audio_enhance`, `audio`,
 `pauses`, `caption`, `title`, `fade`, `thumbnail`, `llm` (all `false`; see invariant 16). `DownloadCfg` = `cookies`, `time_range`,
-`platforms` (runtime cookies or derived from the allow/deny lists; never file keys). `PlatformsCfg` = `allow`, `deny` only in the file; `groups`,
-`settings`, `group_by_platform` are gone (groups are named directly in allow/deny). `LlmCfg` = `base_url` (internal: always the local
+`platforms` (runtime cookies or derived from the allow/deny lists; never file keys). `FileDownloadCfg` = `allow`, `deny` only in the
+file; the runtime `PlatformsCfg` adds the internal `groups`/`settings`. `group_by_platform` is gone (groups are named directly in
+allow/deny). `LlmCfg` = `base_url` (internal: always the local
 `http://localhost:11434`), `model` (internal: empty means the engine picks - the largest installed model whose on-disk size
 fits inside half of the free RAM, falling back to the smallest; the file's `system_prompt` is the only user-facing piece).
 `ImageCfg` = `prompt` (from the

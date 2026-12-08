@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import shutil
+import unicodedata
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from ...core.preview import preview_image
 from ...core.process import terminate_tree
 from ..auth import require_auth
 from ..config import get_settings
+from ..progress import progress_manager
 from ..schemas import JobCreated, JobState, JobStatus, OutputFile
 from ..service import build_config, run_job, zip_outputs
 from ..state import Job, job_zip_path, registry
@@ -43,7 +45,6 @@ log = logging.getLogger("autoclip.server")
 
 router = APIRouter(prefix="/api", tags=["api"], dependencies=[])
 
-_TASKS: set[asyncio.Task[Any]] = set()
 
 # How long an idle websocket waits before a keepalive frame. A module constant (not a literal in the
 # loop) so tests can shrink it instead of patching asyncio.sleep globally.
@@ -79,10 +80,31 @@ async def _read_custom_config(config: UploadFile | None, config_json: str | None
     return custom
 
 
+#: Windows refuses these device names (with or without an extension), and some tools choke too.
+_WINDOWS_DEVICES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))})
+#: A byte-sized budget that every common filesystem accepts, suffix preserved.
+_MAX_NAME = 200
+
+
 def _safe_filename(name: str | None) -> str:
     """The client's filename as a bare basename; never trusted as a path component."""
-    filename = Path(name or "upload.bin").name
-    return filename if filename not in ("", ".", "..") else "upload.bin"
+    # NFKC first: it folds compatibility forms (full-width punctuation and letters become their
+    # ASCII equivalents), so the basename and the filter below see what a filesystem or tool sees.
+    normalized = unicodedata.normalize("NFC", unicodedata.normalize("NFKC", name or "upload.bin"))
+    filename = Path(normalized).name
+    # Drop control characters, NUL bytes and path separators that could confuse downstream tools,
+    # logs, or escape the job folder when a name is joined onto a path.
+    cleaned = "".join(ch for ch in filename if unicodedata.category(ch) not in ("Cc", "Cf") and ch.isprintable() and ch not in "/\\")
+    if cleaned in ("", ".", ".."):
+        return "upload.bin"
+    # Keep the extension while bounding the length (a 400-character upload name would be ENAMETOOLONG).
+    if len(cleaned) > _MAX_NAME:
+        stem, ext = Path(cleaned).stem, Path(cleaned).suffix
+        cleaned = stem[: _MAX_NAME - len(ext)] + ext
+    # CON, NUL, COM1... cannot be opened on Windows: prefix them instead of failing the upload.
+    if cleaned.split(".")[0].lower() in _WINDOWS_DEVICES:
+        cleaned = f"_{cleaned}"
+    return cleaned
 
 
 async def _spool_upload(file: UploadFile, dest: Path, max_size: int) -> int:
@@ -207,6 +229,9 @@ async def _run_job_task(job_id: str) -> None:
     job = registry.get(job_id)
     if job is None:
         return
+    # The lifespan binds the loop for a normally-started server; bind it lazily here too so a job
+    # driven without the lifespan (a test, an embedded app) still delivers progress events.
+    progress_manager.ensure_loop(asyncio.get_running_loop())
     try:
         sem = _get_semaphore()
     except Exception as e:  # deriving the ceiling must never strand a queued job forever
@@ -220,10 +245,6 @@ async def _run_job_task(job_id: str) -> None:
         job.state = JobState.running
         job.step = "queued"
         job.message = "Starting"
-        loop = asyncio.get_event_loop()
-        from ..progress import progress_manager
-
-        progress_manager.bind_loop(loop)
         await asyncio.to_thread(run_job, job, None)
         await asyncio.to_thread(registry.evict_expired, settings.job_ttl_seconds)
 
@@ -309,8 +330,6 @@ async def job_websocket(websocket: WebSocket, job_id: str) -> None:
     if job is None:
         await websocket.close(code=1008)
         return
-    from ..progress import progress_manager
-
     await progress_manager.register(job_id, websocket)
     try:
         # send current state immediately

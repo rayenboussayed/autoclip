@@ -28,6 +28,13 @@ F64 = NDArray[np.float64]
 Counter = Callable[[str], int]
 Segs = list[tuple[float, float, str, bool]]
 CJK_CHARS = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f\u3000-\u303f\uff00-\uffef]")
+#: Compiled patterns reused by ``text_features`` (per-segment arrays).
+_DIGITS_RE = re.compile(r"\d+")
+_QUESTION_MARKS_RE = re.compile(r"[?\uff1f\u061f]")
+_PUNCT_CHARS = "?!\uff1f\uff01\u061f\u00bf\u00a1"
+#: Cap on candidate windows generated from a transcript, so a very long transcript cannot
+#: explode into millions of pairs (each candidate is O(1) to score, but generation is O(n^2)).
+TEXT_CANDIDATES_CAP = 1000
 
 
 def count_units(text: str) -> int:
@@ -87,6 +94,19 @@ def text_candidates(segs: Segs, kind: KindCfg, duration: float) -> Candidates:
                 break
             if length >= kind.min_seconds and segs[j][3]:
                 pairs.append((i, j, start, segs[j][1]))
+                if len(pairs) >= 4 * TEXT_CANDIDATES_CAP:
+                    # Halve in place: bounds the memory of a pathological transcript while keeping
+                    # the kept pairs spread over the whole video (the tail is never the loser).
+                    pairs = pairs[::2]
+    if len(pairs) > TEXT_CANDIDATES_CAP:
+        # Even sample over what is left: truncating in i order would make every moment after
+        # the first minutes unreachable for a long video.
+        keep = np.unique(np.linspace(0, len(pairs) - 1, TEXT_CANDIDATES_CAP).round().astype(np.int64))
+        log.warning(
+            "text_candidates: transcript produced many candidates, keeping %d evenly spread over the whole video",
+            len(keep),
+        )
+        pairs = [pairs[k] for k in keep]
     if not pairs:
         return Candidates(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
     firsts, lasts, starts, ends = zip(*pairs, strict=True)
@@ -120,15 +140,13 @@ def text_features(cands: Candidates, segs: Segs, lex: dict[str, Counter], kwfn: 
     digit = np.zeros(len(segs), dtype=bool)
     emphasis = np.zeros(len(segs), dtype=np.int64)
     for row, (_s, _e, text, _b) in enumerate(segs):
-        counts[row, :3] = (count_units(text), sum(text.count(c) for c in "?!\uff1f\uff01\u061f\u00bf\u00a1"), len(re.findall(r"\d+", text)))
+        counts[row, :3] = (count_units(text), sum(text.count(c) for c in _PUNCT_CHARS), len(_DIGITS_RE.findall(text)))
         counts[row, 3 : 3 + len(names)] = [lex[n](text) for n in names]
         if kwfn:
             counts[row, -1] = kwfn(text)
-        question[row], digit[row], emphasis[row] = (
-            bool(re.search("[?\uff1f\u061f]", text)),
-            bool(re.search(r"\d", text)),
-            lex["emphasis"](text),
-        )
+        question[row] = bool(_QUESTION_MARKS_RE.search(text))
+        digit[row] = bool(_DIGITS_RE.search(text))
+        emphasis[row] = int(lex["emphasis"](text))
     prefix = np.vstack([np.zeros((1, counts.shape[1])), np.cumsum(counts, axis=0)])
     sums = prefix[cands.j + 1] - prefix[cands.i]
     dur = np.maximum(cands.end - cands.start, 1.0)
@@ -136,11 +154,21 @@ def text_features(cands: Candidates, segs: Segs, lex: dict[str, Counter], kwfn: 
     feats.update({name: sums[:, 3 + k] / dur * 30 for k, name in enumerate(names)})
     if kwfn:
         feats["kw"] = sums[:, -1] / dur * 30
-    starts = np.array([s[0] for s in segs])
-    hook = np.zeros(len(cands))
-    for n, (i, j, s0) in enumerate(zip(cands.i, cands.j, cands.start, strict=True)):
-        first = slice(i, min(j + 1, np.searchsorted(starts, s0 + 5)))  # segments starting in the first 5 s
-        hook[n] = float(question[first].any()) + 0.5 * min(2, int(emphasis[first].sum())) + 0.5 * float(digit[first].any())
+    if len(cands) == 0:  # nothing to reduce over, and prefix indexing needs a valid range
+        return {**feats, "hook": np.zeros(0, dtype=np.float64)}
+    starts = np.array([s[0] for s in segs], dtype=np.float64)
+    # Vectorised hook: range reductions over per-segment boolean/int arrays (no Python loop over candidates).
+    upper = np.searchsorted(starts, np.asarray(cands.start, dtype=np.float64) + 5.0)
+    lo = np.asarray(cands.i, dtype=np.int64)
+    hi = np.minimum(np.asarray(cands.j, dtype=np.int64) + 1, upper)
+    hi = np.maximum(hi, lo)
+    q_prefix = np.concatenate(([0], np.cumsum(question.astype(np.int64))))
+    e_prefix = np.concatenate(([0], np.cumsum(emphasis)))
+    d_prefix = np.concatenate(([0], np.cumsum(digit.astype(np.int64))))
+    q_range = q_prefix[hi] - q_prefix[lo]
+    e_range = e_prefix[hi] - e_prefix[lo]
+    d_range = d_prefix[hi] - d_prefix[lo]
+    hook = (q_range > 0).astype(np.float64) + 0.5 * np.minimum(2, e_range).astype(np.float64) + 0.5 * (d_range > 0).astype(np.float64)
     return {**feats, "hook": hook}
 
 
@@ -155,10 +183,15 @@ def audio_features(cands: Candidates, db: F32) -> dict[str, F64]:
     return {"energy": mean, "variety": np.sqrt(np.maximum((c2[b] - c2[a]) / n - mean**2, 0.0)), "pause": (c3[b] - c3[a]) / n}
 
 
-def scene_score(feats: dict[str, F64], scene: str, keywords: bool) -> F64:
-    """Weighted sum of the z-scored features that define ``scene`` (plus the keyword boost when keywords are set)."""
+def scene_score(feats: dict[str, F64], scene: str, keywords: bool, zfeats: dict[str, F64] | None = None) -> F64:
+    """Weighted sum of the z-scored features that define ``scene`` (plus the keyword boost when keywords are set).
+
+    ``zfeats`` (precomputed z-scores) avoids re-standardising the same feature arrays for every scene.
+    """
+    if zfeats is None:
+        zfeats = {f: zscore(feats[f]) for f in feats}
     weights = {**STYLES[scene], **({"kw": 1.5} if keywords else {})}
-    return sum((w * zscore(feats[f]) for f, w in weights.items() if f in feats), np.zeros(len(feats["energy"])))
+    return sum((w * zfeats[f] for f, w in weights.items() if f in zfeats), np.zeros(len(feats["energy"])))
 
 
 def pick(cands: Candidates, scores: F64, count: int, taken: list[tuple[float, float]], gap: float = 1.0) -> list[int]:
@@ -266,13 +299,15 @@ def select_moments(
     log.info("%s: %d candidate windows, scenes: %s", kind, len(cands), ", ".join(cc.scene_list()))
     lex, kwfn = build_lexicons(cfg, load_lexicon(config_dir))
     feats = audio_features(cands, db) | (text_features(cands, segs, lex, kwfn) if text_mode else {})
+    # Standardise each feature once; scene_score reuses these instead of recomputing per scene.
+    zfeats = {f: zscore(feats[f]) for f in feats}
     from . import ai
 
     use_llm = not cfg.skip.llm and ai.llm_available(cfg.llm.base_url, cfg.llm.model)
     moments: list[Moment] = []
     taken: list[tuple[float, float]] = []
     for scene in cc.scene_list():
-        scores = scene_score(feats, scene, kwfn is not None)
+        scores = scene_score(feats, scene, kwfn is not None, zfeats)
         picks = pick(cands, scores, max(kcfg.count, LLM_TOP_K) if use_llm and text_mode else kcfg.count, taken)
         found = [
             Moment(float(cands.start[k]), float(cands.end[k]), store.segment_text(int(cands.i[k]), int(cands.j[k])) if text_mode else "",

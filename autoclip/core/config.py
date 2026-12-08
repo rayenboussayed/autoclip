@@ -31,6 +31,14 @@ from .errors import ConfigError
 from .platforms import BUILTIN_GROUPS, canonical, deep_merge
 from .styles import STYLES
 
+
+def _expand_scenes(scenes: str | list[str]) -> list[str]:
+    """Expand ``"all"`` to every scene type; a single name becomes a one-element list."""
+    if scenes == "all":
+        return list(STYLES)
+    return [scenes] if isinstance(scenes, str) else list(scenes)
+
+
 log = logging.getLogger("autoclip")
 
 #: A value that can appear in a JSON document (used instead of ``Any`` for config-shaped data).
@@ -108,9 +116,7 @@ class ClipsCfg(Section):
 
     def scene_list(self) -> list[str]:
         """The scene types to generate, in order (``"all"`` expands to every type)."""
-        if self.scenes == "all":
-            return list(STYLES)
-        return [self.scenes] if isinstance(self.scenes, str) else self.scenes
+        return _expand_scenes(self.scenes)
 
     def kind(self, name: str) -> KindCfg:
         """Settings of the requested kind (unknown names keep the historical ``long`` fallback)."""
@@ -173,7 +179,6 @@ class CaptionsCfg(Section):
             "plain": ("#FFFFFF", "#000000", 0.0, 0, "#000000", "#FFFFFF"),
             "outline": ("#FFFFFF", "#000000", 0.0, 3, "#000000", "#FFFFFF"),
             "no_box": ("#FFFFFF", "#000000", 0.0, 0, "#000000", "#FFFFFF"),
-            "blur": ("#FFFFFF", "#000000", 0.6, 0, "#000000", "#FFD400"),
         }[self.theme]
         self.color, self.bg_color, self.bg_opacity, self.stroke_width, self.stroke_color, self.highlight_color = style
 
@@ -199,7 +204,7 @@ SkipName = Literal["stt", "denoise", "audio_enhance", "audio", "pauses", "captio
 
 @dataclass(config=SCHEMA)
 class PlatformsCfg(Section):
-    """Which platforms may be downloaded, and their per-platform overrides."""
+    """The runtime download policy: allow/deny plus the internal user groups and per-platform settings."""
 
     allow: list[str] = field(default_factory=lambda: ["@popular"])  # families or @groups that may be used
     deny: list[str] = field(default_factory=list)  # families or @groups that never may (deny wins)
@@ -210,14 +215,14 @@ class PlatformsCfg(Section):
     def _names_and_groups(self) -> PlatformsCfg:
         """Group names, references and cycles are checked here; families need yt-dlp and are checked at run time."""
         if not self.allow:
-            raise ConfigError("download.platforms.allow must name at least one platform or group")
+            raise ConfigError("download.allow must name at least one platform or group")
         for name in (*self.allow, *self.deny):
             if not name.strip():
-                raise ConfigError("download.platforms.allow/deny must not contain empty names")
+                raise ConfigError("download.allow/deny must not contain empty names")
         known = set(BUILTIN_GROUPS) | set(self.groups)
         for name in (*self.allow, *self.deny):
             if name.startswith("@") and name not in known:
-                raise ConfigError(f"download.platforms: unknown group {name}")
+                raise ConfigError(f"download: unknown group {name}")
         for name, members in self.groups.items():
             if not re.fullmatch(r"@[a-z0-9][a-z0-9_-]*", name):
                 raise ConfigError(f"download.platforms.groups.{name}: a group name must look like '@name'")
@@ -256,125 +261,6 @@ class PlatformsCfg(Section):
             if family in seen:
                 raise ConfigError(f"download.platforms.settings: '{seen[family]}' and '{name}' name the same platform")
             seen[family] = name
-        return self
-
-
-@dataclass(config=SCHEMA)
-class DownloadCfg(Section):
-    """Downloading the http(s) URLs found in ``input`` with yt-dlp."""
-
-    time_range: Range | None = None  # "MM:SS-MM:SS" / "HH:MM:SS-HH:MM:SS"
-    cookies: str | None = None  # a browser name (chrome, firefox, ...) or a Netscape-format cookies.txt
-    platforms: PlatformsCfg = field(default_factory=PlatformsCfg)
-
-    @model_validator(mode="after")
-    def _range_and_platform_settings(self) -> DownloadCfg:
-        """The time range must make sense and every per-platform override must be a valid download section."""
-        if self.time_range:
-            try:
-                lo, hi = (parse_hms(part) for part in self.time_range.split("-"))
-            except ValueError as e:
-                raise ConfigError(f"download.time_range is not a valid time range: {e}") from e
-            if hi <= lo:
-                raise ConfigError("download.time_range must end after it starts")
-        base = asdict(self)
-        base.pop("platforms")
-        for name, entry in self.platforms.settings.items():
-            if "platforms" in entry:
-                raise ConfigError(f"download.platforms.settings.{name}: platforms cannot be overridden per platform")
-            try:
-                parse(DownloadCfg, deep_merge(base, entry))
-            except ConfigError as e:
-                raise ConfigError(f"download.platforms.settings.{name}: {e}") from e
-        return self
-
-
-def _default_output_dir(system: str | None = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str:
-    """The output folder when none is given: the platform's Videos/Movies folder plus ``clips``."""
-    system = system or platform.system()
-    env = os.environ if env is None else env
-    home = Path.home() if home is None else home
-    if system == "Darwin":
-        return str(home / "Movies" / "clips")
-    if system == "Windows":
-        return str(home / "Videos" / "clips")
-    videos = env.get("XDG_VIDEOS_DIR")
-    return str((Path(videos).expanduser() if videos else home / "Videos") / "clips")
-
-
-@dataclass(config=SCHEMA)
-class Config(Section):
-    """The whole configuration file."""
-
-    input: list[str] = field(default_factory=lambda: ["input.mp4"])  # files, glob patterns or http(s) URLs
-    output_dir: str = field(default_factory=_default_output_dir)  # one sub-folder per video is created inside
-    mode: Literal["performance", "resources", "balance"] = "balance"  # internal: the engine sets this (see to_config)
-    quality: Literal["high", "medium", "low"] = "high"  # internal: the engine sets this (see to_config)
-    download: DownloadCfg = field(default_factory=DownloadCfg)
-    clips: ClipsCfg = field(default_factory=ClipsCfg)
-    llm: LlmCfg = field(default_factory=LlmCfg)
-    image: ImageCfg = field(default_factory=ImageCfg)
-    video: VideoCfg = field(default_factory=VideoCfg)
-    captions: CaptionsCfg = field(default_factory=CaptionsCfg)
-    skip: SkipCfg = field(default_factory=SkipCfg)
-    fresh: bool = False  # internal: ignore a saved checkpoint and redo the whole run
-
-
-@dataclass(config=SCHEMA)
-class FileClipsCfg(Section):
-    """The four clip options that are worth asking about."""
-
-    preset: Literal["both", "shorts", "long", "raw"] = "both"  # which families of clips to render
-    scenes: str | list[str] = "best"  # "all", one scene type or a list
-    keywords: list[str] = field(default_factory=list)  # extra words/phrases that boost a moment
-    ranges: list[Range] = field(default_factory=list)  # exact cuts: ["00:01:00-00:01:45"]
-
-    def scene_list(self) -> list[str]:
-        """The scene types to generate, in order (``"all"`` expands to every type)."""
-        if self.scenes == "all":
-            return list(STYLES)
-        return [self.scenes] if isinstance(self.scenes, str) else self.scenes
-
-    @model_validator(mode="after")
-    def _scenes_exist(self) -> FileClipsCfg:
-        """The scene types must exist (``"all"`` expands to every type)."""
-        bad = [s for s in self.scene_list() if s not in STYLES]
-        if bad:
-            raise ConfigError(f"unknown clips.scenes {bad}; valid: 'all' or {', '.join(STYLES)}")
-        return self
-
-
-@dataclass(config=SCHEMA)
-class FileLlmCfg(Section):
-    """The one thing worth setting for the local LLM (an empty string keeps the built-in editor prompt)."""
-
-    system_prompt: str = ""  # overrides the built-in system message used for re-ranking, titles and captions
-
-
-@dataclass(config=SCHEMA)
-class FileImageCfg(Section):
-    """The prompt of the optional Stable Diffusion thumbnails (used only when torch/diffusers are installed)."""
-
-    prompt: str = "cinematic thumbnail, high quality, sharp focus"
-
-
-@dataclass(config=SCHEMA)
-class FilePlatformsCfg(Section):
-    """The only download policy a user ever needs to write down."""
-
-    allow: list[str] = field(default_factory=lambda: ["@popular"])
-    deny: list[str] = field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _names(self) -> FilePlatformsCfg:
-        """No empty names and no unknown built-in groups (families are checked against yt-dlp at run time)."""
-        if not self.allow:
-            raise ConfigError("download.allow must name at least one platform or group")
-        for name in (*self.allow, *self.deny):
-            if not name.strip():
-                raise ConfigError("download.allow/deny must not contain empty names")
-            if name.startswith("@") and name not in BUILTIN_GROUPS:
-                raise ConfigError(f"download: unknown group {name}")
         return self
 
 
@@ -473,6 +359,127 @@ def _strip_removed(data: JsonValue, prefix: str = "") -> JsonValue:
 
 
 @dataclass(config=SCHEMA)
+class DownloadCfg(Section):
+    """Downloading the http(s) URLs found in ``input`` with yt-dlp."""
+
+    time_range: Range | None = None  # "MM:SS-MM:SS" / "HH:MM:SS-HH:MM:SS"
+    cookies: str | None = None  # a browser name (chrome, firefox, ...) or a Netscape-format cookies.txt
+    platforms: PlatformsCfg = field(default_factory=PlatformsCfg)
+
+    @model_validator(mode="after")
+    def _range_and_platform_settings(self) -> DownloadCfg:
+        """The time range must make sense and every per-platform override must be a valid download section."""
+        if self.time_range:
+            try:
+                lo, hi = (parse_hms(part) for part in self.time_range.split("-"))
+            except ValueError as e:
+                raise ConfigError(f"download.time_range is not a valid time range: {e}") from e
+            if hi <= lo:
+                raise ConfigError("download.time_range must end after it starts")
+        base = asdict(self)
+        base.pop("platforms")
+        for name, entry in self.platforms.settings.items():
+            if "platforms" in entry:
+                raise ConfigError(f"download.platforms.settings.{name}: platforms cannot be overridden per platform")
+            try:
+                parse(DownloadCfg, deep_merge(base, entry))
+            except ConfigError as e:
+                raise ConfigError(f"download.platforms.settings.{name}: {e}") from e
+        return self
+
+
+def _default_output_dir(system: str | None = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str:
+    """The output folder when none is given: the platform's Videos/Movies folder plus ``clips``."""
+    system = system or platform.system()
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else home
+    if system == "Darwin":
+        return str(home / "Movies" / "clips")
+    if system == "Windows":
+        return str(home / "Videos" / "clips")
+    videos = env.get("XDG_VIDEOS_DIR")
+    return str((Path(videos).expanduser() if videos else home / "Videos") / "clips")
+
+
+@dataclass(config=SCHEMA)
+class Config(Section):
+    """The whole configuration file."""
+
+    input: list[str] = field(default_factory=lambda: ["input.mp4"])  # files, glob patterns or http(s) URLs
+    output_dir: str = field(default_factory=_default_output_dir)  # one sub-folder per video is created inside
+    mode: Literal["performance", "resources", "balance"] = "balance"  # internal: the engine sets this (see to_config)
+    quality: Literal["high", "medium", "low"] = "high"  # internal: the engine sets this (see to_config)
+    download: DownloadCfg = field(default_factory=DownloadCfg)
+    clips: ClipsCfg = field(default_factory=ClipsCfg)
+    llm: LlmCfg = field(default_factory=LlmCfg)
+    image: ImageCfg = field(default_factory=ImageCfg)
+    video: VideoCfg = field(default_factory=VideoCfg)
+    captions: CaptionsCfg = field(default_factory=CaptionsCfg)
+    skip: SkipCfg = field(default_factory=SkipCfg)
+    fresh: bool = False  # internal: ignore a saved checkpoint and redo the whole run
+
+
+@dataclass(config=SCHEMA)
+class FileClipsCfg(Section):
+    """The four clip options that are worth asking about."""
+
+    preset: Literal["both", "shorts", "long", "raw"] = "both"  # which families of clips to render
+    scenes: str | list[str] = "best"  # "all", one scene type or a list
+    keywords: list[str] = field(default_factory=list)  # extra words/phrases that boost a moment
+    ranges: list[Range] = field(default_factory=list)  # exact cuts: ["00:01:00-00:01:45"]
+
+    def scene_list(self) -> list[str]:
+        """The scene types to generate, in order (``"all"`` expands to every type)."""
+        return _expand_scenes(self.scenes)
+
+    @model_validator(mode="after")
+    def _scenes_exist(self) -> FileClipsCfg:
+        """The scene types must exist (``"all"`` expands to every type)."""
+        bad = [s for s in self.scene_list() if s not in STYLES]
+        if bad:
+            raise ConfigError(f"unknown clips.scenes {bad}; valid: 'all' or {', '.join(STYLES)}")
+        return self
+
+
+@dataclass(config=SCHEMA)
+class FileDownloadCfg(Section):
+    """The download policy a user writes in the file: which platform families may (or never may) be used.
+
+    User-defined groups and per-platform settings are runtime-only (``PlatformsCfg``): the file schema
+    stays the documented nine keys.
+    """
+
+    allow: list[str] = field(default_factory=lambda: ["@popular"])  # families or built-in @groups that may be used
+    deny: list[str] = field(default_factory=list)  # families or built-in @groups that never may (deny wins)
+
+    @model_validator(mode="after")
+    def _names(self) -> FileDownloadCfg:
+        """Names must be non-empty; ``@`` names may only be the built-in groups (the file cannot define new ones)."""
+        if not self.allow:
+            raise ConfigError("download.allow must name at least one platform or group")
+        for name in (*self.allow, *self.deny):
+            if not name.strip():
+                raise ConfigError("download.allow/deny must not contain empty names")
+            if name.startswith("@") and name not in BUILTIN_GROUPS:
+                raise ConfigError(f"download: unknown group {name} (the file can only use the built-in groups)")
+        return self
+
+
+@dataclass(config=SCHEMA)
+class FileLlmCfg(Section):
+    """The one thing worth setting for the local LLM (an empty string keeps the built-in editor prompt)."""
+
+    system_prompt: str = ""  # overrides the built-in system message used for re-ranking, titles and captions
+
+
+@dataclass(config=SCHEMA)
+class FileImageCfg(Section):
+    """The prompt of the optional Stable Diffusion thumbnails (used only when torch/diffusers are installed)."""
+
+    prompt: str = "cinematic thumbnail, high quality, sharp focus"
+
+
+@dataclass(config=SCHEMA)
 class RuntimeOverrides(Section):
     """Options a front end sets outside the file: the command line, the environment, the app, the server."""
 
@@ -538,7 +545,7 @@ class FileConfig(Section):
 
     input: list[str] = field(default_factory=lambda: ["input.mp4"])  # files, glob patterns or http(s) URLs
     clips: FileClipsCfg = field(default_factory=FileClipsCfg)
-    download: FilePlatformsCfg = field(default_factory=FilePlatformsCfg)
+    download: FileDownloadCfg = field(default_factory=FileDownloadCfg)
     llm: FileLlmCfg = field(default_factory=FileLlmCfg)
     image: FileImageCfg = field(default_factory=FileImageCfg)
 
@@ -624,10 +631,7 @@ def _coerce_defaults(cls: type, data: JsonValue, prefix: str = "") -> JsonValue:
     """Replace values that fail validation with the field defaults, recursively."""
     if not isinstance(data, dict):
         return data
-    try:
-        hints = typing.get_type_hints(cls, globalns=globals())
-    except Exception:  # pragma: no cover
-        return data  # pragma: no cover
+    hints = typing.get_type_hints(cls, globalns=globals())
     result = dict(data)
     for name in list(result):
         fields = getattr(cls, "__dataclass_fields__", {})
@@ -638,18 +642,15 @@ def _coerce_defaults(cls: type, data: JsonValue, prefix: str = "") -> JsonValue:
             continue  # pragma: no cover
         path = f"{prefix}.{name}" if prefix else name
         value = result[name]
-        # try nested coercion first
-        try:
-            origin = typing.get_origin(hint)
-            target = origin if origin is not None else hint
-            if isinstance(target, type) and issubclass(target, Section) and isinstance(value, dict):
-                value = _coerce_defaults(target, value, path)
-                result[name] = value
-        except Exception as _exc:  # pragma: no cover
-            _ = str(_exc)
+        origin = typing.get_origin(hint)
+        target = origin if origin is not None else hint
+        if isinstance(target, type) and issubclass(target, Section) and isinstance(value, dict):
+            value = _coerce_defaults(target, value, path)
+            result[name] = value
         try:
             TypeAdapter(hint).validate_python(value)
-        except Exception:
+        except (ValidationError, ConfigError):
+            # A cross-field validator raises ConfigError, not ValidationError: it must fall back too.
             log.warning("config: invalid value for %s; falling back to default", path)
             result[name] = _field_default(cls, name)
     return result

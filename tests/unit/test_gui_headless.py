@@ -442,7 +442,7 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
         any_app.winfo_exists = lambda: False
         any_app._drain_log()
         any_app.winfo_exists = orig_we
-    for _m in ("_stop", "_open_output", "_save", "_load", "_reset", "_run", "_read_output", "_copy_error", "_show_reference"):
+    for _m in ("_stop", "_open_output", "_save", "_load", "_reset", "_run", "_copy_error", "_show_reference"):
         with contextlib.suppress(Exception):
             getattr(any_app, _m)()
     try:
@@ -579,7 +579,6 @@ def test_window_headless_full(monkeypatch: Any, tmp_path: Any) -> None:
         "_load_into_form",
         "_remember_output",
         "_config_data",
-        "_read_output",
         "_log_text",
         "_copy_log",
         "_on_close",

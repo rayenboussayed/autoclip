@@ -225,3 +225,110 @@ def test_run_pipeline_empty_result(media: Any, tmp_path: Path, monkeypatch: pyte
     path.write_text(json.dumps(cfg), encoding="utf-8")
     code = run_pipeline(path, cancel=CancelToken(), on_line=lines.append)
     assert code in (0, 1)
+
+
+def test_flatten_and_unflatten_round_trip() -> None:
+    """Nested sections flatten to dotted paths and come back unchanged."""
+    from autoclip.app.session import flatten, unflatten
+
+    nested: dict[str, Any] = {"clips": {"short": {"count": 5}}, "input": ["a.mp4"]}
+    flat = flatten(nested)
+    assert flat == {"clips.short.count": 5, "input": ["a.mp4"]}
+    assert unflatten(flat) == nested
+
+
+def test_split_csv_trims_and_drops_empty_items() -> None:
+    from autoclip.app.session import split_csv
+
+    assert split_csv(" a, b ,,c\nd ") == ["a", "b", "c", "d"]
+    assert split_csv("") == []
+
+
+@pytest.mark.parametrize(
+    ("system", "env", "expected"),
+    [
+        ("Darwin", {}, "/home/u/Library/Application Support/autoclip/config.json"),
+        ("Windows", {"APPDATA": "/appdata"}, "/appdata/autoclip/config.json"),
+        ("Windows", {}, "/home/u/AppData/Roaming/autoclip/config.json"),
+        ("Linux", {"XDG_CONFIG_HOME": "/xdg"}, "/xdg/autoclip/config.json"),
+        ("Linux", {}, "/home/u/.config/autoclip/config.json"),
+    ],
+)
+def test_default_config_path_per_platform(system: str, env: dict[str, str], expected: str) -> None:
+    """Each OS convention is honoured, with and without its environment variable."""
+    from autoclip.app.session import default_config_path
+
+    assert default_config_path(system, env, Path("/home/u")) == Path(expected)
+
+
+def test_read_config_rejects_a_non_object(tmp_path: Path) -> None:
+    from autoclip.app.session import read_config
+    from autoclip.core.errors import ConfigError
+
+    path = tmp_path / "c.json"
+    path.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ConfigError, match="JSON object"):
+        read_config(path)
+
+
+def test_write_config_creates_the_folders(tmp_path: Path) -> None:
+    from autoclip.app.session import read_config, write_config
+
+    path = tmp_path / "deep" / "config.json"
+    write_config(path, {"input": ["x.mp4"]})
+    assert read_config(path) == {"input": ["x.mp4"]}
+
+
+def test_check_config_accepts_and_rejects() -> None:
+    from autoclip.app.session import check_config
+    from autoclip.core.errors import ConfigError
+
+    check_config({"input": ["x.mp4"]})
+    with pytest.raises(ConfigError):
+        check_config({"nope": 1})
+
+
+def test_open_folder_platform_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """darwin -> open, win32 -> startfile, else xdg-open; an OSError falls back to webbrowser."""
+    import os
+    import subprocess as sp
+    import sys
+
+    from autoclip.app import session
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(sp, "run", lambda cmd, **k: calls.append(cmd))
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    session.open_folder(tmp_path / "a")
+    assert calls[-1][0] == "open"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    started: list[str] = []
+    monkeypatch.setattr(os, "startfile", started.append, raising=False)
+    session.open_folder(tmp_path / "b")
+    assert started
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    session.open_folder(tmp_path / "c")
+    assert calls[-1][0] == "xdg-open"
+
+    opened: list[str] = []
+
+    def broken(cmd: list[str], **k: object) -> None:
+        raise OSError("no opener")
+
+    monkeypatch.setattr(sp, "run", broken)
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    session.open_folder(tmp_path / "d")
+    assert opened and opened[0].startswith("file:")
+
+
+def test_default_values_and_output_dir() -> None:
+    """A fresh config exposes every file option with its default, and a default output folder exists."""
+    from autoclip.app.session import default_output_dir, default_values
+
+    values = default_values()
+    assert values["clips.preset"] == "both"
+    assert values["download.allow"] == ["@popular"]
+    assert isinstance(default_output_dir(), Path)

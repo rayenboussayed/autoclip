@@ -46,6 +46,15 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def isolated_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Point CACHE_DIR at the test's tmp folder so ZIP-writing tests never touch the repo."""
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cache"))
+    server_config.get_settings.cache_clear()
+    yield
+    server_config.get_settings.cache_clear()
+
+
 def test_index_page_renders(client: TestClient) -> None:
     response = client.get("/view/")
     assert response.status_code == 200
@@ -479,6 +488,24 @@ def test_progress_manager_ignores_publish_without_a_loop() -> None:
     manager.publish("job", {"ignored": True})
 
 
+def test_progress_manager_ensure_loop_binds_once_and_replaces_a_closed_loop() -> None:
+    import asyncio
+
+    from autoclip.server.progress import ProgressManager
+
+    manager = ProgressManager()
+    loop = asyncio.new_event_loop()
+    manager.ensure_loop(loop)  # nothing bound yet: binds
+    assert manager._loop is loop
+    other = asyncio.new_event_loop()
+    manager.ensure_loop(other)  # an open loop is kept
+    assert manager._loop is loop
+    loop.close()
+    manager.ensure_loop(other)  # a closed loop is replaced
+    assert manager._loop is other
+    other.close()
+
+
 def test_view_job_renders_an_existing_job(client: TestClient, tmp_path: Path) -> None:
     from autoclip.server.state import Job, registry
 
@@ -688,9 +715,10 @@ def test_main_evictor_handles_failure(tmp_path: Path, monkeypatch: pytest.Monkey
     import time
 
     app = server_main.create_app()
-    with TestClient(app):
-        time.sleep(0.2)
-    assert True
+    with TestClient(app) as client:
+        time.sleep(0.2)  # several evictor ticks raise inside the lifespan task
+        # The failing evictor is contained: the app still serves requests.
+        assert client.get("/view/").status_code == 200
 
 
 def test_run_job_task_cancel_requested() -> None:
@@ -708,6 +736,53 @@ def test_run_job_task_cancel_requested() -> None:
     assert job.state.value == "cancelled"
     with registry._lock:
         registry._jobs.pop(job.job_id, None)
+
+
+def test_run_job_task_binds_the_progress_loop_lazily(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Without the lifespan nothing binds the progress loop; the job binds it and events still arrive."""
+    import asyncio
+
+    from autoclip.server.progress import ProgressManager
+    from autoclip.server.routers import api
+    from autoclip.server.state import Job, registry
+
+    class _Socket:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def accept(self) -> None:
+            return None
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(text)
+
+    job = Job(job_id="lazy-bind", filename="x.mp4", input_path=tmp_path / "x.mp4", output_dir=tmp_path / "out", config={})
+    with registry._lock:
+        registry._jobs[job.job_id] = job
+    manager = ProgressManager()
+    socket = _Socket()
+    monkeypatch.setattr(api, "progress_manager", manager)
+    monkeypatch.setattr(api, "run_job", lambda j, encoder: manager.publish(j.job_id, {"percent": 42}))
+
+    async def _run() -> None:
+        await manager.register(job.job_id, socket)
+        assert manager._loop is None  # no lifespan ran: nothing is bound yet
+        await api._run_job_task(job.job_id)
+        await asyncio.sleep(0.01)  # let the loop run the scheduled broadcast
+        assert manager._loop is asyncio.get_running_loop()
+        assert socket.sent and json.loads(socket.sent[-1]) == {"percent": 42}
+        # An already-bound, still-open manager is left alone: the lifespan's binding is not replaced per job.
+        sentinel = asyncio.new_event_loop()
+        manager.bind_loop(sentinel)
+        await api._run_job_task(job.job_id)
+        assert manager._loop is sentinel
+        sentinel.close()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        with registry._lock:
+            registry._jobs.pop(job.job_id, None)
 
 
 def test_download_job_success(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -768,6 +843,113 @@ def test_zip_outputs_skips_unwritable_files(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr("zipfile.ZipFile.write", lambda *a, **k: (_ for _ in ()).throw(OSError("nope")))
     archive = service.zip_outputs(job)
     assert archive.is_file()
+
+
+def test_collect_outputs_rejects_path_traversal(tmp_path: Path) -> None:
+    from autoclip.server import service
+
+    out = tmp_path / "out"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(
+        json.dumps(
+            [
+                {"file": "clip.mp4"},
+                {"file": "../../etc/passwd"},
+                {"file": "/etc/passwd"},
+                {"file": "missing.mp4"},
+                "stray.mp4",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    work = out / ".work" / "talk"
+    work.mkdir(parents=True)
+    (work / "clips.json").write_text(json.dumps([{"file": "secret.mp4"}]), encoding="utf-8")
+    (work / "secret.mp4").write_bytes(b"z")
+
+    result = service._collect_outputs(out)
+    assert result == [clip]
+
+
+def test_collect_outputs_rejects_symlink_escape(tmp_path: Path) -> None:
+    from autoclip.server import service
+
+    out = tmp_path / "out"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"secret")
+    try:
+        (subdir / "escape.mp4").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unsupported on this filesystem")
+    (subdir / "clips.json").write_text(
+        json.dumps([{"file": "clip.mp4"}, {"file": "escape.mp4"}]),
+        encoding="utf-8",
+    )
+
+    result = service._collect_outputs(out)
+    assert clip in result
+    assert all(p.resolve().is_relative_to(out.resolve()) for p in result)
+
+
+def test_zip_outputs_skips_symlink_escape(tmp_path: Path) -> None:
+    from autoclip.server import service
+    from autoclip.server.state import Job
+
+    out = tmp_path / "zipout"
+    out.mkdir()
+    (out / "a.mp4").write_bytes(b"x")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = out / "escape.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unsupported on this filesystem")
+
+    job = Job(job_id="zip-sym", filename="a.mp4", input_path=out / "a.mp4", output_dir=out, config={}, work_dir=out / ".work")
+    archive = service.zip_outputs(job)
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+    assert "a.mp4" in names
+    assert "escape.txt" not in names
+
+
+def test_zip_outputs_skips_symlink_directory(tmp_path: Path) -> None:
+    from autoclip.server import service
+    from autoclip.server.state import Job
+
+    out = tmp_path / "zipout2"
+    out.mkdir()
+    (out / "a.mp4").write_bytes(b"x")
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "secret.mp4").write_bytes(b"secret")
+    link_dir = out / "escape_dir"
+    try:
+        link_dir.symlink_to(outside_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unsupported on this filesystem")
+
+    job = Job(job_id="zip-dir", filename="a.mp4", input_path=out / "a.mp4", output_dir=out, config={}, work_dir=out / ".work")
+    archive = service.zip_outputs(job)
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+    assert "a.mp4" in names
+    assert not any("secret" in n for n in names)
+    assert not any("escape_dir" in n for n in names)
 
 
 def test_run_job_inprocess_collects_outputs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1749,3 +1931,376 @@ def test_the_removed_concurrency_env_var_warns_instead_of_applying(
     assert not hasattr(settings, "max_concurrent_jobs")
     monkeypatch.delenv("MAX_CONCURRENT_JOBS")
     server_config.get_settings.cache_clear()
+
+
+def test_safe_filename_falls_back_for_dot_components() -> None:
+    from autoclip.server.routers.api import _safe_filename
+
+    assert _safe_filename(".") == "upload.bin"
+    assert _safe_filename("..") == "upload.bin"
+    assert _safe_filename("") == "upload.bin"
+    assert _safe_filename(None) == "upload.bin"
+
+
+def test_safe_filename_strips_control_chars_and_normalizes() -> None:
+    from autoclip.server.routers.api import _safe_filename
+
+    # NUL bytes and control characters never reach the job folder or the logs.
+    assert _safe_filename("a\x00b\x01c\x1bd.mp4") == "abcd.mp4"
+    # A name made only of zero-width characters has nothing left to keep.
+    assert _safe_filename("\u200b\u200c\u200d\ufeff") == "upload.bin"
+    # NFKC runs first, so a full-width slash is a real separator before the name is cleaned:
+    # it can never survive as a path component.
+    assert _safe_filename("..／..／etc／passwd") == "passwd"
+    assert _safe_filename("ａ／ｂ.txt") == "b.txt"
+    assert _safe_filename("／") == "upload.bin"
+    # A backslash is a separator on Windows only; either way it never survives.
+    assert "\\" not in _safe_filename("a＼b.txt")
+
+
+def test_safe_filename_drops_invisible_chars_deterministically() -> None:
+    from autoclip.server.routers.api import _safe_filename
+
+    # Two names that differ only by a zero-width space (Cf) sanitize to the same deterministic name:
+    # the invisible character is dropped instead of being kept.
+    assert _safe_filename("cl\u200bip.mp4") == _safe_filename("clip.mp4") == "clip.mp4"
+    # NFC: a decomposed name and its composed spelling are one name.
+    assert _safe_filename("cafe\u0301.mp4") == _safe_filename("café.mp4") == "café.mp4"
+    # A non-printable separator that is not a control/format character is dropped too.
+    assert _safe_filename("a\u2028b.mp4") == "ab.mp4"
+    # A name made only of control characters has nothing left to keep.
+    assert _safe_filename("\x00\x01\x1f") == "upload.bin"
+
+
+def test_delete_job_terminates_running_process(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    from autoclip.server.state import Job, registry
+
+    # Never let terminate_tree look up a real PID: with a made-up pid it could kill unrelated processes.
+    def no_such_process(pid: int) -> None:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", no_such_process)
+
+    target = tmp_path / "delete-running"
+    target.mkdir()
+    input_path = tmp_path / "clip.mp4"
+    input_path.write_text("x", encoding="utf-8")
+
+    class FakeProc:
+        pid = 12345
+
+        def __init__(self) -> None:
+            self.cancel_requested = False
+            self.terminated = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout: float = 0) -> None:
+            pass
+
+    proc = FakeProc()
+    job = Job(
+        job_id="deletable-running",
+        filename="clip.mp4",
+        input_path=input_path,
+        output_dir=target,
+        config={},
+        process=proc,  # type: ignore[arg-type]
+    )
+    with registry._lock:
+        registry._jobs[job.job_id] = job
+    response = client.delete(f"/api/jobs/{job.job_id}")
+    assert response.status_code == 200
+    assert job.cancel_requested is True
+    assert job.process is None
+    with registry._lock:
+        registry._jobs.pop(job.job_id, None)
+
+
+def test_collect_outputs_skips_index_outside_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    outside_index = tmp_path / "outside" / "clips.json"
+    outside_index.parent.mkdir(parents=True)
+    outside_index.write_text(json.dumps([{"file": "nope.mp4"}]), encoding="utf-8")
+
+    orig_rglob = Path.rglob
+
+    def fake_rglob(self: Path, pattern: str) -> object:
+        if self == out:
+            yield from orig_rglob(self, pattern)
+            yield outside_index
+        else:
+            yield from orig_rglob(self, pattern)
+
+    monkeypatch.setattr(Path, "rglob", fake_rglob)
+    result = service._collect_outputs(out)
+    assert clip in result
+
+
+def test_collect_outputs_skips_unreadable_index(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out2"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    # A second index whose own path cannot be resolved (permissions, a loop, a vanished mount).
+    broken_dir = out / "long" / "broken"
+    broken_dir.mkdir(parents=True)
+    broken_index = broken_dir / "clips.json"
+    broken_index.write_text(json.dumps([{"file": "leak.mp4"}]), encoding="utf-8")
+    (broken_dir / "leak.mp4").write_bytes(b"y")
+
+    orig_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if self == broken_index:
+            raise OSError("boom")
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    result = service._collect_outputs(out)
+    # The unreadable index is skipped while the readable one still contributes its clip.
+    assert clip in result
+    assert all(p.name != "leak.mp4" for p in result)
+
+
+def test_collect_outputs_derivative_branches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out3"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    # derivative outside root via monkeypatched rglob
+    outside_deriv = tmp_path / "outside_uncaptioned.mp4"
+    outside_deriv.write_bytes(b"z")
+
+    orig_rglob = Path.rglob
+
+    def fake_rglob(self: Path, pattern: str) -> object:
+        if self == out and pattern == "*_uncaptioned.mp4":
+            yield outside_deriv
+        elif self == out:
+            yield from orig_rglob(self, pattern)
+        else:
+            yield from orig_rglob(self, pattern)
+
+    monkeypatch.setattr(Path, "rglob", fake_rglob)
+    result = service._collect_outputs(out)
+    assert clip in result
+
+
+def test_zip_outputs_skips_symlink_inside_tree(tmp_path: Path) -> None:
+    from autoclip.server import service
+    from autoclip.server.state import Job
+
+    out = tmp_path / "zipin"
+    out.mkdir()
+    (out / "a.mp4").write_bytes(b"x")
+    (out / "b.mp4").write_bytes(b"y")
+    # symlink inside tree pointing to another file inside tree
+    link = out / "link.mp4"
+    try:
+        link.symlink_to(out / "b.mp4")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unsupported on this filesystem")
+
+    job = Job(job_id="zip-in", filename="a.mp4", input_path=out / "a.mp4", output_dir=out, config={}, work_dir=out / ".work")
+    archive = service.zip_outputs(job)
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+    assert "a.mp4" in names
+    assert "b.mp4" in names
+    assert "link.mp4" not in names
+
+
+def test_collect_outputs_skips_index_resolving_outside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out4"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    orig_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if self.name == "clips.json" and "out4" in str(self):
+            return tmp_path / "elsewhere" / "clips.json"
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    result = service._collect_outputs(out)
+    assert result == []
+
+
+def test_collect_outputs_skips_clip_path_resolve_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out5"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+
+    orig_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if str(self).endswith("clip.mp4") and "out5" in str(self):
+            raise OSError("boom")
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    result = service._collect_outputs(out)
+    # The clip whose resolve raised is dropped, not collected half-resolved.
+    assert clip not in result
+
+
+def test_collect_outputs_skips_derivative_resolving_outside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out6"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+    deriv = subdir / "x_uncaptioned.mp4"
+    deriv.write_bytes(b"z")
+
+    orig_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if self.name == "x_uncaptioned.mp4":
+            return tmp_path / "outside_uncaptioned.mp4"
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    result = service._collect_outputs(out)
+    assert clip in result
+    # The derivative that resolves outside the job folder is not listed.
+    assert deriv not in result
+
+
+def test_zip_outputs_handles_rglob_outside_and_resolve_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+    from autoclip.server.state import Job
+
+    out = tmp_path / "zipout3"
+    out.mkdir()
+    (out / "a.mp4").write_bytes(b"x")
+
+    outside = tmp_path / "outside_zip.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    orig_rglob = Path.rglob
+    orig_resolve = Path.resolve
+
+    def fake_rglob(self: Path, pattern: str) -> object:
+        if self == out:
+            yield from orig_rglob(self, pattern)
+            yield outside  # triggers relative_to ValueError
+        else:
+            yield from orig_rglob(self, pattern)
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if self.name == "a.mp4":
+            raise OSError("boom")
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "rglob", fake_rglob)
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    job = Job(job_id="zip-fail2", filename="a.mp4", input_path=out / "a.mp4", output_dir=out, config={}, work_dir=out / ".work")
+    archive = service.zip_outputs(job)
+    assert archive.is_file()
+    # Every path was rejected (outside the tree or unresolvable): the archive holds no member.
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.namelist() == []
+
+
+def test_evict_expired_keeps_deleting_after_one_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """One job whose files cannot be deleted must not skip the files of the others."""
+    from autoclip.server.state import Job, JobRegistry
+
+    registry = JobRegistry()
+    jobs = []
+    for name in ("first", "second"):
+        job = Job(job_id=name, filename="x.mp4", input_path=tmp_path / f"{name}.mp4", output_dir=tmp_path / name, config={})
+        job.output_dir.mkdir()
+        (job.output_dir / "clip.mp4").write_text("x", encoding="utf-8")
+        job.finished_at = 1.0
+        with registry._lock:
+            registry._jobs[job.job_id] = job
+        jobs.append(job)
+
+    real_delete = registry._delete_job_files
+    calls: list[str] = []
+
+    def flaky_delete(job: Job) -> None:
+        calls.append(job.job_id)
+        if job.job_id == "first":
+            raise OSError("locked")
+        real_delete(job)
+
+    monkeypatch.setattr(registry, "_delete_job_files", flaky_delete)
+    registry.evict_expired(0)
+    # Both jobs were attempted and both left the registry; the second one's files are gone.
+    assert calls == ["first", "second"]
+    assert registry.get("first") is None and registry.get("second") is None
+    assert not jobs[1].output_dir.exists()
+
+
+def test_safe_filename_bounds_the_length_and_prefixes_windows_devices() -> None:
+    from autoclip.server.routers.api import _safe_filename
+
+    long_name = "a" * 400 + ".mp4"
+    bounded = _safe_filename(long_name)
+    assert len(bounded) <= 200 and bounded.endswith(".mp4")
+    # Windows device names cannot be opened: they are prefixed instead of failing the upload.
+    assert _safe_filename("CON.txt") == "_CON.txt"
+    assert _safe_filename("nul") == "_nul"

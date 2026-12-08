@@ -334,7 +334,15 @@ def cancel_pipeline(handle: PipelineHandle) -> None:
 
 
 def start_pipeline(config_path: Path) -> PipelineHandle:
-    """Compatibility shim: spawn a handle whose worker runs ``run_pipeline`` in-process."""
+    """Compatibility shim (deprecated): spawn a handle whose worker runs ``run_pipeline`` in-process.
+
+    The desktop window does not use this: it builds its own ``PipelineHandle`` and thread so it
+    can stream output through its own queue. This shim exists only for backwards compatibility
+    with callers (and tests) that expected the 3.0 in-process handle API; new code should
+    construct a ``PipelineHandle`` directly. It is kept, not removed, to avoid breaking those
+    callers; it is *not* part of the production pipeline path.
+    """
+
     from ..core.events import CancelToken
 
     cancel = CancelToken()

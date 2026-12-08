@@ -5,19 +5,22 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from autoclip.core import moments
 from autoclip.core.config import Config, parse
 from autoclip.core.media import probe
 from autoclip.core.models import MediaInfo, Moment
 from autoclip.core.moments import (
+    Candidates,
     audio_candidates,
     audio_features,
     build_lexicons,
@@ -88,6 +91,16 @@ def test_text_candidates_use_the_length_range_of_their_kind() -> None:
     kind = c.clips.long.__class__(min_seconds=5, max_seconds=20)
     found = text_candidates(open_ended, kind, 20)
     assert list(zip(found.i.tolist(), found.j.tolist(), strict=True)) == [(0, 2)]  # only the run that ends on a sentence
+
+
+def test_text_candidates_are_capped_on_a_long_transcript(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    c = cfg()
+    assert len(text_candidates(SEGS, c.clips.short, duration=40)) > 5  # the fixture alone exceeds the patched cap
+    monkeypatch.setattr(moments, "TEXT_CANDIDATES_CAP", 5)
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        cands = text_candidates(SEGS, c.clips.short, duration=40)
+    assert len(cands) <= 5
+    assert any("evenly spread" in record.getMessage() for record in caplog.records if record.levelno == logging.WARNING)
 
 
 def test_audio_candidates() -> None:
@@ -391,3 +404,81 @@ def test_text_padding_is_clamped_to_the_maximum_clip_length(media: Media, pipeli
     picks = select(media, pipeline, tmp_path, clips={"scenes": ["best"], "short": {"count": 1, "min_seconds": 2.9, "max_seconds": 3.0}})
     assert picks
     assert all(3.0 - 1e-9 <= pick.end - pick.start <= 3.0 + 1e-9 for pick in picks)
+
+
+def test_text_features_empty_candidates() -> None:
+    from autoclip.core.moments import Candidates, text_features
+
+    empty = Candidates(
+        __import__("numpy").zeros(0, dtype=__import__("numpy").int64),
+        __import__("numpy").zeros(0, dtype=__import__("numpy").int64),
+        __import__("numpy").zeros(0),
+        __import__("numpy").zeros(0),
+    )
+    from typing import Any, cast
+
+    lex = cast(dict[str, Any], {})
+    out = text_features(empty, [], lex, None)
+    assert "hook" in out
+    assert len(out["hook"]) == 0
+
+
+def test_text_features_accepts_empty_candidates() -> None:
+    empty = Candidates(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0))
+    lex, _ = build_lexicons(cfg())
+    out = text_features(empty, SEGS, lex, compile_lexicon(["talk"]))
+    assert "hook" in out
+    assert all(len(values) == 0 for values in out.values())
+
+
+def test_text_candidates_cap_keeps_an_even_sample(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Over TEXT_CANDIDATES_CAP the kept windows span the whole transcript (the tail is never unreachable)."""
+    monkeypatch.setattr(moments, "TEXT_CANDIDATES_CAP", 5)
+    segs = [(float(k), k + 0.9, "Sentence.", True) for k in range(30)]
+    kind = cfg().clips.short.__class__(min_seconds=1, max_seconds=100)
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        found = text_candidates(segs, kind, duration=30.0)
+    assert len(found) == 5
+    # The last kept candidate starts near the end of the transcript instead of stopping early.
+    assert found.start[-1] >= 20.0
+    assert "evenly spread" in caplog.text
+
+
+HOOK_WORDS = ["why", "secret", "42", "always?", "hello", "never", "how", "biggest 3", "ok", "problem", "nobody"]
+
+
+def random_segments(rng: np.random.Generator, n: int = 60) -> list[tuple[float, float, str, bool]]:
+    starts = np.cumsum(rng.uniform(0.2, 2.5, n))
+    return [(float(s), float(s + rng.uniform(0.4, 2.0)), HOOK_WORDS[int(rng.integers(len(HOOK_WORDS)))], True) for s in starts]
+
+
+def random_candidates(rng: np.random.Generator, segs: list[tuple[float, float, str, bool]], n: int = 25) -> Candidates:
+    firsts = rng.integers(0, len(segs), n).astype(np.int64)
+    lasts = np.array([rng.integers(int(i), len(segs)) for i in firsts], dtype=np.int64)
+    return Candidates(firsts, lasts, np.array([segs[int(i)][0] for i in firsts]), np.array([segs[int(j)][1] for j in lasts]))
+
+
+def reference_hook(segs: list[tuple[float, float, str, bool]], cands: Candidates, emphasis: Callable[[str], int]) -> NDArray[np.float64]:
+    """The original per-candidate Python loop, kept verbatim as the oracle for the vectorised hook."""
+    starts = np.array([s[0] for s in segs])
+    question = np.array([bool(re.search("[?\uff1f\u061f]", text)) for _s, _e, text, _b in segs])
+    digit = np.array([bool(re.search(r"\d", text)) for _s, _e, text, _b in segs])
+    counts = np.array([emphasis(text) for _s, _e, text, _b in segs])
+    hook = np.zeros(len(cands))
+    for n, (i, j, s0) in enumerate(zip(cands.i, cands.j, cands.start, strict=True)):
+        first = slice(i, min(j + 1, np.searchsorted(starts, s0 + 5)))  # segments starting in the first 5 s
+        hook[n] = float(question[first].any()) + 0.5 * min(2, int(counts[first].sum())) + 0.5 * float(digit[first].any())
+    return hook
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_vectorised_hook_matches_the_original_loop(seed: int) -> None:
+    """The prefix-sum hook equals the original loop over random transcripts and windows."""
+    rng = np.random.default_rng(seed)
+    segs = random_segments(rng)
+    cands = random_candidates(rng, segs)
+    lex, kw = build_lexicons(cfg())
+    expected = reference_hook(segs, cands, lex["emphasis"])
+    hook = text_features(cands, segs, lex, kw)["hook"]
+    assert np.any(expected > 0)  # the random transcript exercises every hook term
+    np.testing.assert_array_equal(hook, expected)

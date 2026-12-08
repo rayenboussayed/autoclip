@@ -446,11 +446,23 @@ def test_store_checkpoint_survives_reopen_and_reset(tmp_path: Path) -> None:
     s.close()
 
 
+def test_store_close_is_idempotent_and_context_manager(tmp_path: Path) -> None:
+    from autoclip.core.store import Store
+
+    path = tmp_path / "ctx.db"
+    with Store(path) as s:
+        assert s.path == path
+    # closing again must not raise
+    s.close()
+
+
 def test_store_transcript_queries(tmp_path: Path) -> None:
     s = Store(tmp_path / "a.db")
     s.put_segments(segs())
     assert [x[3] for x in s.light_segments()] == [True, True, True]  # sentence end, 12 s gap, last
     assert s.segment_text(0, 1) == "Hello world. and then"
+    # inverted / negative ranges are guarded (SQLite BETWEEN would otherwise misbehave)
+    assert s.segment_text(1, 0) == "" and s.segment_text(-1, 0) == "" and s.segment_text(0, -1) == ""
     assert s.window_text(19, 30) == "Far away." and "Far" not in s.window_text(0, 10)
     words = s.window_words(3.0, 5.0)
     assert [(w.text, w.start, w.end) for w in words] == [("world.", 3.0, 4.0), ("and", 4.1, 5.0)]
@@ -485,6 +497,17 @@ def test_store_transaction_rolls_back(tmp_path: Path) -> None:
         s.conn.execute("INSERT INTO words VALUES (1, 2, 1, 2, 'x', 0)")
         raise RuntimeError
     assert s.window_words(0, 10) == []
+    s.close()
+
+
+def test_store_transaction_logs_a_failed_rollback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A rollback that cannot run is logged at DEBUG; the original error still propagates."""
+    s = Store(tmp_path / "b.db")
+    with caplog.at_level(logging.DEBUG, logger="autoclip"), pytest.raises(RuntimeError, match="boom"), s.transaction():
+        s.conn.execute("COMMIT")  # the transaction is already gone, so ROLLBACK fails
+        raise RuntimeError("boom")
+    assert "rollback failed" in caplog.text
+    assert s.window_words(0, 10) == []  # the connection is still usable
     s.close()
 
 
