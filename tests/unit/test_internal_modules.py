@@ -108,6 +108,9 @@ def test_adaptive_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     # save_state OSError branch
     monkeypatch.setattr(Path, "replace", lambda self, other: (_ for _ in ()).throw(OSError("boom")))
     probes.save_state(tmp_path / "x.json", {"a": 1})  # must not raise
+    # ...and when even the directory cannot be created (no temp file to clean up)
+    monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    probes.save_state(tmp_path / "y.json", {"a": 1})  # must not raise either
 
 
 def test_modes_helpers() -> None:

@@ -36,7 +36,7 @@ from ..errors import AutoclipError, DownloadError, RateLimitError
 from ..formats import Choice, DownloadPrefs, YtInfo, choose, choose_candidates, describe
 from ..io import read_json as _read_json
 from ..log import health_check, safe_path_text, traced
-from ..media import bundled_ffmpeg_exe, ffmpeg_exe, trim_video
+from ..media import atomic_write_json, bundled_ffmpeg_exe, ffmpeg_exe, trim_video
 from ..models import Downloaded
 from ..platforms import (
     GENERIC,
@@ -97,7 +97,13 @@ class Downloader:
         self._quality = download_quality_for(cfg.quality)
         self._YoutubeDL: type[Any] = yt_dlp.YoutubeDL
         self._get_info_extractor: Callable[[str], Any] = get_info_extractor
-        self._runtime_classes: dict[str, Any] = supported_js_runtimes.value
+        try:
+            # A renamed private is an incompatible yt-dlp, not a bare AttributeError for the user.
+            self._runtime_classes: dict[str, Any] = supported_js_runtimes.value
+        except AttributeError as e:
+            raise DownloadError(
+                'the installed yt-dlp is incompatible (supported_js_runtimes moved): reinstall with pip install -U "yt-dlp[default]"'
+            ) from e
         self._dfxp2srt: Callable[[bytes], str] = dfxp2srt
         self._download_range_func: Callable[..., Any] = download_range_func
 
@@ -125,15 +131,15 @@ class Downloader:
         self._range_supported: bool = not frozen and bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
     # -------------------------------- zero-network cache (shared across runs) -----------------
-    def _prefs(self, settings: DownloadCfg) -> DownloadPrefs:
-        """The derived format preferences of one effective platform settings block."""
-        return DownloadPrefs(quality=self._quality, audio_language=None)
+    def _prefs(self) -> DownloadPrefs:
+        """The derived format preferences (quality only; audio follows the original language)."""
+        return DownloadPrefs(quality=self._quality)
 
-    def _cache_key(self, family: str, url: str, settings: DownloadCfg) -> str:
+    def _cache_key(self, url: str, settings: DownloadCfg) -> str:
         """Fingerprint of ``url`` + the settings that decide what is downloaded (paths/policy excluded)."""
         effective = asdict(settings)
         effective.pop("platforms", None)
-        prefs = asdict(self._prefs(settings))
+        prefs = asdict(self._prefs())
         blob = json.dumps({"url": url, "settings": effective, "prefs": prefs}, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -145,7 +151,7 @@ class Downloader:
         try:
             raw = self._cache_file().read_text(encoding="utf-8")
             data = json.loads(raw)
-            entries = data.get(self._cache_key(family, url, settings)) if isinstance(data, dict) else None
+            entries = data.get(self._cache_key(url, settings)) if isinstance(data, dict) else None
         except (OSError, json.JSONDecodeError):
             return None  # a missing or unreadable cache never stops a download
         if not isinstance(entries, list) or not entries:
@@ -169,17 +175,17 @@ class Downloader:
                 Downloaded(
                     path=path,
                     name=str(entry.get("name") or path.stem),
-                    platform=family,
+                    platform=str(entry.get("platform") or family),  # the entry's own platform, not the caller's
                     subtitle=subtitle,
                     subtitle_manual=bool(entry.get("subtitle_manual")),
                 )
             )
         return out
 
-    def _cache_store(self, family: str, url: str, settings: DownloadCfg, results: list[Downloaded]) -> None:
+    def _cache_store(self, url: str, settings: DownloadCfg, results: list[Downloaded]) -> None:
         """Remember the media files this URL/settings produced, so a later run needs no network."""
         self.root.mkdir(parents=True, exist_ok=True)
-        key = self._cache_key(family, url, settings)
+        key = self._cache_key(url, settings)
         file = self._cache_file()
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
@@ -197,10 +203,10 @@ class Downloader:
             }
             for item in results
         ]
-        tmp = file.with_suffix(".tmp")
         try:
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(file)
+            # Unique temp name + os.replace (media.atomic_write_json): concurrent processes
+            # cannot clobber each other's half-written cache through one fixed .tmp name.
+            atomic_write_json(file, data)
         except OSError as exc:  # a cache that cannot be written is not fatal
             log.warning("cannot write the download cache %s: %s", file, exc)
 
@@ -254,7 +260,7 @@ class Downloader:
             raise DownloadError(f"platform '{entry_family}' is blocked by download.platforms")
         effective = settings if entry_family == family else self._settings(entry_family)
         full = self._full_info(entry, entry_url, effective)
-        choice = choose(cast(YtInfo, full), self._prefs(effective))
+        choice = choose(cast(YtInfo, full), self._prefs())
         warnings = list(choice.warnings)
         if len(entries) > 1:
             warnings.append("the URL is a playlist; showing the first entry")
@@ -318,7 +324,7 @@ class Downloader:
                 log.warning("skipping a playlist entry of %s: %s", url, e)
         if not results:
             raise DownloadError(f"nothing could be downloaded from {url}")
-        self._cache_store(family, url, settings, results)
+        self._cache_store(url, settings, results)
         return results
 
     @staticmethod
@@ -350,16 +356,16 @@ class Downloader:
         full = self._full_info(entry, url, settings)
         if full.get("_type") in ("playlist", "multi_video") and full.get("entries"):
             return [downloaded for sub in full["entries"] if isinstance(sub, dict) for downloaded in self._one_entry(sub, family, settings)]
-        candidates = choose_candidates(cast(YtInfo, full), self._prefs(settings))[:DOWNLOAD_FORMAT_CANDIDATES]
+        candidates = choose_candidates(cast(YtInfo, full), self._prefs())[:DOWNLOAD_FORMAT_CANDIDATES]
         choice = candidates[0]
         if not choice.has_video:
             raise DownloadError(f"{full.get('title') or url or 'the URL'} only offers audio; autoclip needs a video track")
         rng = _range(settings)
-        name, directory, prefix, cached = self._prepare(full, family, settings, choice, rng)
+        name, directory, prefix, cached = self._prepare(full, choice, rng)
         if cached is not None:
             used = choice
             media = _canonical_media(directory, prefix, cached)
-            if not self._complete(directory, prefix, settings):
+            if not self._complete(directory, prefix):
                 self._sidecars(full, settings, directory, prefix, choice, rng)
         else:
             log.debug("download: candidates in preference order: %s", ", ".join(c.format_id for c in candidates))
@@ -383,9 +389,7 @@ class Downloader:
         )
         return [Downloaded(path=media, name=name, platform=family, subtitle=subtitle, subtitle_manual=manual)]
 
-    def _prepare(
-        self, full: dict[str, Any], family: str, settings: DownloadCfg, choice: Choice, rng: tuple[float, float] | None
-    ) -> tuple[str, Path, str, Path | None]:
+    def _prepare(self, full: dict[str, Any], choice: Choice, rng: tuple[float, float] | None) -> tuple[str, Path, str, Path | None]:
         """The output name, cache directory, file prefix and the cached media (if present)."""
         title = _safe_title(str(full.get("title") or full.get("id") or "video"))
         video_id = _safe_id(str(full.get("id") or ""))
@@ -600,7 +604,7 @@ class Downloader:
     def _plan(self, full: dict[str, Any], settings: DownloadCfg) -> list[_ChosenSub]:
         """The subtitle track to request for every configured language."""
         plan: list[_ChosenSub] = []
-        for language in _subtitle_languages(full, settings):
+        for language in _subtitle_languages(full):
             manual = _pick_sub(full.get("subtitles") or {}, language)
             automatic = _pick_sub(full.get("automatic_captions") or {}, language) if manual is None else None
             picked = manual or automatic
@@ -652,7 +656,7 @@ class Downloader:
             except OSError:
                 log.debug("could not move %s", item, exc_info=True)
 
-    def _complete(self, directory: Path, prefix: str, settings: DownloadCfg) -> bool:
+    def _complete(self, directory: Path, prefix: str) -> bool:
         """Whether a cached original already has every requested sidecar."""
         if not (directory / f"{prefix}.info.json").is_file():
             return False
@@ -674,7 +678,7 @@ class Downloader:
         except Exception:
             info = {}
         for kind, manual in (("manual", True), ("auto", False)):
-            for language_code in _subtitle_languages(info, settings):
+            for language_code in _subtitle_languages(info):
                 path = directory / f"{prefix}.{kind}.{language_code}.srt"
                 if path.is_file() and _valid_srt(path):
                     return path, manual
@@ -822,21 +826,32 @@ class Downloader:
 
         Centralises the ``with self._YoutubeDL(params) as ydl:`` blocks: a URL string is
         extracted with ``extract_info``; anything else is processed with ``process_ie_result``.
+        Construction and entry are translated too — yt-dlp validates params in the constructor,
+        and a renamed internal surfaces there as ``AttributeError``/``TypeError``, not only as
+        its own error type. Inner calls already translate via ``_call`` (their ``DownloadError``
+        is not in the tuple below, so it propagates untouched).
         """
-        with self._YoutubeDL(params) as ydl:
-            if isinstance(info, str):
-                return self._call(ydl.extract_info, info, download=download)
-            return self._call(ydl.process_ie_result, info, download=download)
+        try:
+            with self._YoutubeDL(params) as ydl:
+                if isinstance(info, str):
+                    return self._call(ydl.extract_info, info, download=download)
+                return self._call(ydl.process_ie_result, info, download=download)
+        except (self._ytdl_error, AttributeError, TypeError) as e:
+            raise self._translated(e) from e
+
+    def _translated(self, error: BaseException) -> DownloadError:
+        """The autoclip error a raw yt-dlp failure becomes (rate limits keep their own type)."""
+        message = _clean_error(str(error))
+        if _rate_limited(error):
+            return RateLimitError(f"the platform is rate limiting requests: {message}")
+        return DownloadError(message)
 
     def _call(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Call yt-dlp and translate its errors into :class:`RateLimitError`/:class:`DownloadError`."""
         try:
             return function(*args, **kwargs)
         except self._ytdl_error as e:
-            message = _clean_error(str(e))
-            if _rate_limited(e):
-                raise RateLimitError(f"the platform is rate limiting requests: {message}") from e
-            raise DownloadError(message) from e
+            raise self._translated(e) from e
 
     def _settings(self, family: str) -> DownloadCfg:
         """The effective download settings of one family (top-level, its groups, its own entry)."""

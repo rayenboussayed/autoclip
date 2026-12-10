@@ -19,6 +19,13 @@ from .schemas import JobState
 log = logging.getLogger("autoclip")
 
 
+class _UnsetType:
+    """Sentinel type distinguishing "argument omitted" from an explicit ``None``."""
+
+
+_UNSET = _UnsetType()
+
+
 def job_zip_path(job_id: str) -> Path:
     """The cache zip for a job. One home for the writer (service.zip_outputs), the download route, both deleters and the test doubles."""
     return get_settings().cache_dir / f"{job_id}.zip"
@@ -50,7 +57,7 @@ class Job:
         message: str | None = None,
         percent: float | None = None,
         state: JobState | None = None,
-        error: str | None = None,
+        error: str | _UnsetType | None = _UNSET,
     ) -> None:
         if step is not None:
             self.step = step
@@ -60,7 +67,7 @@ class Job:
             self.percent = percent
         if state is not None:
             self.state = state
-        if error is not None:
+        if not isinstance(error, _UnsetType):  # omitted leaves the error alone; explicit None clears it
             self.error = error
         if state in (JobState.completed, JobState.failed, JobState.cancelled):
             self.finished_at = time.time()
@@ -120,6 +127,11 @@ class JobRegistry:
         """Jobs still queued or running (what a new POST would have to fit behind)."""
         with self._lock:
             return sum(1 for j in self._jobs.values() if j.finished_at is None)
+
+    def job_ids(self) -> set[str]:
+        """The currently registered job ids (for pruning per-job side tables on eviction)."""
+        with self._lock:
+            return set(self._jobs)
 
     @staticmethod
     def _delete_job_files(j: Job) -> None:

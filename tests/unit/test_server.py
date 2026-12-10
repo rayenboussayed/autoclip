@@ -83,6 +83,63 @@ def test_upload_rejects_invalid_config(client: TestClient) -> None:
     assert response.status_code == 400
 
 
+def test_upload_rejects_oversized_config(client: TestClient) -> None:
+    """The config cap is independent of MAX_FILE_SIZE: both the file and the string form enforce it."""
+    from io import BytesIO
+
+    from autoclip.server.routers.api import MAX_CONFIG_BYTES
+
+    oversized = b" " * (MAX_CONFIG_BYTES + 1)
+    by_file = client.post(
+        "/api/jobs",
+        files={
+            "file": ("clip.mp4", b"not-a-video", "video/mp4"),
+            "config": ("cfg.json", BytesIO(oversized), "application/json"),
+        },
+    )
+    assert by_file.status_code == 413
+    # The string form is exercised directly: multipart parsing may truncate a 1 MiB field
+    # before the handler ever sees it, which would hide the cap this asserts.
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from autoclip.server.routers.api import _read_custom_config
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(_read_custom_config(None, oversized.decode()))
+    assert excinfo.value.status_code == 413
+    # Multibyte text under the character cap but over the byte cap is still oversize.
+    multibyte = "é" * (MAX_CONFIG_BYTES // 2 + 1)
+    assert len(multibyte) <= MAX_CONFIG_BYTES < len(multibyte.encode("utf-8"))
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(_read_custom_config(None, multibyte))
+    assert excinfo.value.status_code == 413
+
+
+def test_upload_named_out_does_not_collide_with_the_output_folder(client: TestClient) -> None:
+    response = client.post("/api/jobs", files={"file": ("out", b"not-a-video", "video/mp4")})
+    assert response.status_code == 201
+    assert response.json()["ws_url"] == f"/api/jobs/{response.json()['job_id']}/ws"
+
+
+def test_upload_spool_failure_discards_the_registered_job(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure after registration removes the job and its folder instead of stranding both."""
+    from autoclip.server.routers import api
+    from autoclip.server.state import registry
+
+    async def _boom(file: Any, dest: Any, max_size: Any) -> int:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api, "_spool_upload", _boom)
+    before = registry.active_count()
+    with pytest.raises(OSError, match="disk full"):
+        client.post("/api/jobs", files={"file": ("clip.mp4", b"not-a-video", "video/mp4")})
+    assert registry.active_count() == before  # the failed registration was rolled back
+    jobs_dir = tmp_path / "out" / "jobs"
+    assert not jobs_dir.exists() or not any(jobs_dir.iterdir())
+
+
 def test_upload_config_file_and_config_json(client: TestClient, tmp_path: Path) -> None:
     # upload a separate config file
     (tmp_path / "cfg.json").write_text(json.dumps({"logging": {"level": "OFF"}}), encoding="utf-8")
@@ -522,6 +579,9 @@ def test_view_job_renders_an_existing_job(client: TestClient, tmp_path: Path) ->
     response = client.get(f"/view/jobs/{job.job_id}")
     assert response.status_code == 200
     assert job.job_id in response.text
+    # The page mints a ticket and concatenates the id as a JS value; a quoted id inside the URL was the old bug.
+    assert "/ticket" in response.text and "/ws?ticket=" in response.text
+    assert f'/api/jobs/"{job.job_id}"' not in response.text
     with registry._lock:
         registry._jobs.pop(job.job_id, None)
 
@@ -783,6 +843,105 @@ def test_run_job_task_binds_the_progress_loop_lazily(monkeypatch: pytest.MonkeyP
     finally:
         with registry._lock:
             registry._jobs.pop(job.job_id, None)
+
+
+def test_run_job_task_marks_a_crashing_worker_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """If the worker raises past run_job's own handling, the job still reaches a terminal state."""
+    import asyncio
+
+    from autoclip.server.routers import api
+    from autoclip.server.schemas import JobState
+    from autoclip.server.state import Job, registry
+
+    def _crash(job: Any, cancel_event: Any) -> None:
+        raise RuntimeError("worker exploded")
+
+    job = Job(job_id="crash-job", filename="x.mp4", input_path=tmp_path / "x.mp4", output_dir=tmp_path / "out", config={})
+    with registry._lock:
+        registry._jobs[job.job_id] = job
+    monkeypatch.setattr(api, "run_job", _crash)
+    published: list[tuple[str, dict[str, Any]]] = []
+    from autoclip.server.progress import progress_manager
+
+    monkeypatch.setattr(progress_manager, "publish", lambda job_id, payload: published.append((job_id, payload)))
+
+    def _crash_after_finish(job: Any, cancel_event: Any) -> None:
+        job.update(state=JobState.completed)
+        raise RuntimeError("late explosion")
+
+    done_job = Job(job_id="crash-late", filename="x.mp4", input_path=tmp_path / "x.mp4", output_dir=tmp_path / "out", config={})
+    with registry._lock:
+        registry._jobs[job.job_id] = job
+        registry._jobs[done_job.job_id] = done_job
+    try:
+        asyncio.run(api._run_job_task(job.job_id))
+        assert job.state == JobState.failed and "worker crashed" in (job.error or "")
+        assert any(
+            job_id == job.job_id and payload.get("state") == "failed" and payload.get("percent") == 100.0 for job_id, payload in published
+        )
+        monkeypatch.setattr(api, "run_job", _crash_after_finish)
+        asyncio.run(api._run_job_task(done_job.job_id))
+        assert done_job.state == JobState.completed  # a finished job is never rewritten as failed
+    finally:
+        with registry._lock:
+            registry._jobs.pop(job.job_id, None)
+            registry._jobs.pop(done_job.job_id, None)
+
+
+def test_job_update_error_omitted_keeps_but_explicit_none_clears(tmp_path: Path) -> None:
+    from autoclip.server.state import Job
+
+    job = Job(job_id="upd", filename="x.mp4", input_path=tmp_path / "x.mp4", output_dir=tmp_path / "o", config={})
+    job.update(error="boom")
+    assert job.error == "boom"
+    job.update(step="working")  # omitted: unchanged
+    assert job.error == "boom"
+    job.update(error=None)  # explicit: cleared
+    assert job.error is None
+
+
+def test_create_job_rechecks_pending_capacity_at_reservation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Slots filled while the config was being read still reject at reservation time (429)."""
+    import asyncio
+    import io
+
+    from fastapi import BackgroundTasks, HTTPException, UploadFile
+
+    from autoclip.server.routers import api
+
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "cache"))
+    server_config.get_settings.cache_clear()
+    counts = iter([0, 999])  # first check passes, reservation-time check is full
+
+    class StubRegistry:
+        def active_count(self) -> int:
+            return next(counts)
+
+        def create(self, **kwargs: Any) -> Any:
+            raise AssertionError("must not be called when the queue filled up meanwhile")
+
+    monkeypatch.setattr(api, "registry", StubRegistry())
+    upload = UploadFile(io.BytesIO(b"x" * 8), size=8, filename="clip.mp4")
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(api.create_job(BackgroundTasks(), file=upload, config_json=None, config=None, _user=""))
+    assert excinfo.value.status_code == 429
+
+
+def test_prune_download_locks_drops_unregistered_jobs() -> None:
+    import asyncio
+
+    from autoclip.server.routers import api
+    from autoclip.server.state import registry
+
+    api._download_locks["ghost-job"] = asyncio.Lock()
+    try:
+        api.prune_download_locks()
+        assert "ghost-job" not in api._download_locks
+        api.prune_download_locks()  # nothing left to prune: still a no-op
+        assert registry.job_ids() == set(registry._jobs)  # the helper mirrors the registry keys
+    finally:
+        api._download_locks.pop("ghost-job", None)
 
 
 def test_download_job_success(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1475,6 +1634,7 @@ def test_job_ticket_reject_unknown_or_wrong_ticket(media: Any, monkeypatch: pyte
     ticket, _ = tickets.issue("job-3")
     assert tickets.redeem("job-unknown", ticket) is False
     assert tickets.redeem("job-3", "wrong-ticket") is False
+    assert tickets.redeem("job-3", "tícket-✗") is False  # non-ASCII rejects cleanly, never raises
     tickets.reset()
 
 
@@ -2145,6 +2305,25 @@ def test_zip_outputs_skips_symlink_inside_tree(tmp_path: Path) -> None:
     assert "link.mp4" not in names
 
 
+def test_collect_outputs_skips_symlink_inside_tree(tmp_path: Path) -> None:
+    """A symlinked clip is not listed, matching what the ZIP would contain."""
+    from autoclip.server import service
+
+    out = tmp_path / "collectlink"
+    kind_dir = out / "short" / "vid"
+    kind_dir.mkdir(parents=True)
+    real = kind_dir / "real.mp4"
+    real.write_bytes(b"x")
+    (kind_dir / "clips.json").write_text(json.dumps([{"file": "real.mp4"}, {"file": "link.mp4"}]), encoding="utf-8")
+    try:
+        (kind_dir / "link.mp4").symlink_to(real)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unsupported on this filesystem")
+    result = service._collect_outputs(out)
+    assert real.resolve() in result
+    assert all(p.name != "link.mp4" for p in result)
+
+
 def test_collect_outputs_skips_index_resolving_outside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from pathlib import Path
 
@@ -2193,6 +2372,34 @@ def test_collect_outputs_skips_clip_path_resolve_failure(monkeypatch: pytest.Mon
     result = service._collect_outputs(out)
     # The clip whose resolve raised is dropped, not collected half-resolved.
     assert clip not in result
+
+
+def test_collect_outputs_skips_derivative_whose_resolve_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pathlib import Path
+
+    from autoclip.server import service
+
+    out = tmp_path / "out7"
+    out.mkdir()
+    subdir = out / "short" / "talk"
+    subdir.mkdir(parents=True)
+    clip = subdir / "clip.mp4"
+    clip.write_bytes(b"x")
+    (subdir / "clips.json").write_text(json.dumps([{"file": "clip.mp4"}]), encoding="utf-8")
+    deriv = subdir / "x_uncaptioned.mp4"
+    deriv.write_bytes(b"z")
+
+    orig_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *a: object, **k: object) -> Path:
+        if self.name == "x_uncaptioned.mp4":
+            raise OSError("boom")
+        return orig_resolve(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    result = service._collect_outputs(out)
+    assert clip in result
+    assert deriv not in result  # an unresolvable derivative is dropped, like the real clips
 
 
 def test_collect_outputs_skips_derivative_resolving_outside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -86,7 +86,7 @@ def snr_db(audio: F32) -> float:
     The noise floor is the quietest tenth of the frames (the pauses between the words), the
     speech level the loudest tenth.  Clean recordings score far above 20 dB.
     """
-    db = frame_db(audio)
+    db = frame_db(audio, sr=SR)  # the transcription audio is 16 kHz, not the 44.1 kHz clip rate
     return float(np.percentile(db, 90) - np.percentile(db, 10))
 
 
@@ -96,7 +96,9 @@ def fetch_model(model: str, model_dir: Path, timeout: float = 120.0) -> Path:
     dest = model_dir / f"{name}.onnx"
     want_sha = SHERPA_MODEL_SHA256.get(name)
     if dest.is_file():
-        if dest.stat().st_size > 0 and want_sha is not None and hashlib.sha256(dest.read_bytes()).hexdigest() == want_sha:
+        size = dest.stat().st_size
+        # Size first: hashing an oversized planted file would load it whole into RAM before rejecting it.
+        if 0 < size <= MAX_MODEL_BYTES and want_sha is not None and hashlib.sha256(dest.read_bytes()).hexdigest() == want_sha:
             return dest
         dest.unlink(missing_ok=True)
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -127,13 +129,11 @@ def _sherpa_denoise(model_dir: Path) -> Callable[[F32], F32]:
     import sherpa_onnx
 
     path = fetch_model("gtcrn", model_dir)
-    gtcrn = sherpa_onnx.OfflineSpeechDenoiserGtcrnModelConfig()
-    gtcrn.model = str(path)
-    dpdfnet = sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig()
-    dpdfnet.attenuation_limit_db = ENHANCE_ATTENUATION_DB
+    gtcrn = sherpa_onnx.OfflineSpeechDenoiserGtcrnModelConfig(model=str(path))
+    dpdfnet = sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig(attenuation_limit_db=ENHANCE_ATTENUATION_DB)
     threads = denoiser_threads(getattr(RESOURCES, "mode", "balance"))
     config = sherpa_onnx.OfflineSpeechDenoiserConfig(
-        model=sherpa_onnx.OfflineSpeechDenoiserModelConfig(gtcrn, dpdfnet, threads, False, "cpu")
+        model=sherpa_onnx.OfflineSpeechDenoiserModelConfig(gtcrn=gtcrn, dpdfnet=dpdfnet, num_threads=threads, debug=False, provider="cpu")
     )
     if not config.validate():
         raise AutoclipError("invalid speech enhancement model 'gtcrn'")

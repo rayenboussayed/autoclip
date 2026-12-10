@@ -55,19 +55,33 @@ class _UploadTooLarge(Exception):
     """Upload exceeded MAX_FILE_SIZE."""
 
 
+#: A real config is a few KB; 1 MiB is generous headroom that still bounds the in-RAM parse.
+MAX_CONFIG_BYTES = 1 << 20
+
+
 async def _read_custom_config(config: UploadFile | None, config_json: str | None) -> dict[str, Any] | None:
     """The optional user config from the multipart form (a JSON file or a raw JSON string).
 
     ``config`` (the file) is read first, ``config_json`` (the string) overrides it — the same precedence
     for every endpoint that accepts one. Never-trusted keys (``input``/``output_dir``) are dropped.
+    Both forms are capped at ``MAX_CONFIG_BYTES`` (413 beyond it): ``MAX_FILE_SIZE`` bounds the video,
+    not a config someone uploads alongside it.
     """
     custom: dict[str, Any] | None = None
     if config is not None:
+        raw = await config.read(MAX_CONFIG_BYTES + 1)  # one extra byte is how oversize is detected
+        if len(raw) > MAX_CONFIG_BYTES:
+            raise HTTPException(status_code=413, detail=f"config file exceeds {MAX_CONFIG_BYTES} bytes")
         try:
-            custom = json.loads((await config.read()).decode("utf-8"))
+            custom = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise HTTPException(status_code=400, detail=f"invalid config JSON: {e}") from e
     if config_json:
+        # Character count first (cheap rejection); byte length second for multibyte text. The
+        # string form is already materialised by multipart parsing — a transport-level bound
+        # would need an ASGI body cap (see the audit doc's future suggestions).
+        if len(config_json) > MAX_CONFIG_BYTES or len(config_json.encode("utf-8")) > MAX_CONFIG_BYTES:
+            raise HTTPException(status_code=413, detail=f"config_json exceeds {MAX_CONFIG_BYTES} bytes")
         try:
             custom = json.loads(config_json)
         except json.JSONDecodeError as e:
@@ -78,6 +92,12 @@ async def _read_custom_config(config: UploadFile | None, config_json: str | None
         custom.pop("input", None)
         custom.pop("output_dir", None)
     return custom
+
+
+def _check_pending_capacity(max_pending_jobs: int) -> None:
+    """Reject with 429 when queued-and-running jobs already fill the ceiling."""
+    if registry.active_count() >= max_pending_jobs:
+        raise HTTPException(status_code=429, detail="too many pending jobs; wait for one to finish")
 
 
 #: Windows refuses these device names (with or without an extension), and some tools choke too.
@@ -136,8 +156,7 @@ async def create_job(
     _user: str = Depends(require_auth),
 ) -> JobCreated:
     settings = get_settings()
-    if registry.active_count() >= settings.max_pending_jobs:
-        raise HTTPException(status_code=429, detail="too many pending jobs; wait for one to finish")
+    _check_pending_capacity(settings.max_pending_jobs)
     if file.size is not None and file.size > settings.max_file_size:
         raise HTTPException(status_code=413, detail=f"file exceeds MAX_FILE_SIZE ({settings.max_file_size} bytes)")
 
@@ -148,28 +167,43 @@ async def create_job(
     job_dir = settings.output_dir / "jobs"
     job_dir.mkdir(parents=True, exist_ok=True)
     filename = _safe_filename(file.filename)
+    # Re-check the pending ceiling at reservation time: the await above let other uploads in,
+    # and between this check and create() there is no await, so the reservation is atomic here.
+    _check_pending_capacity(settings.max_pending_jobs)
     job = registry.create(
         filename=filename,
         input_path=Path(),  # set below
         output_dir=Path(),  # set below
         config={"_custom": custom} if custom else {},
     )
-    job.input_path = job_dir / job.job_id / filename
+    # The "in-" prefix keeps the input file from ever colliding with the "out" output folder
+    # (an upload literally named "out" used to spool onto the directory path).
+    job.input_path = job_dir / job.job_id / f"in-{filename}"
     job.output_dir = job_dir / job.job_id / "out"
-    job.input_path.parent.mkdir(parents=True, exist_ok=True)
-    job.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def _discard() -> None:
+        """Remove every trace of a job whose setup failed after registration."""
+        shutil.rmtree(job_dir / job.job_id, ignore_errors=True)
+        registry.remove(job.job_id)
+
     try:
+        job.input_path.parent.mkdir(parents=True, exist_ok=True)
+        job.output_dir.mkdir(parents=True, exist_ok=True)
         size = await _spool_upload(file, job.input_path, settings.max_file_size)
     except _UploadTooLarge as e:
-        shutil.rmtree(job_dir / job.job_id, ignore_errors=True)
-        registry.remove(job.job_id)
+        _discard()
         raise HTTPException(status_code=413, detail=f"file exceeds MAX_FILE_SIZE ({settings.max_file_size} bytes)") from e
+    except Exception:
+        _discard()  # a spool/mkdir failure must not strand a registered job with no files
+        raise
     if size == 0:
-        shutil.rmtree(job_dir / job.job_id, ignore_errors=True)
-        registry.remove(job.job_id)
+        _discard()
         raise HTTPException(status_code=400, detail="empty upload")
 
     background_tasks.add_task(_run_job_task, job.job_id)
+    # ws_url is the bare path on purpose: the ticket is single-use with a 60 s TTL, so embedding
+    # one here would hand clients an expiring URL (and burn a ticket slot). Clients mint a fresh
+    # ticket via POST /api/jobs/{id}/ticket when auth is enabled (see the README server table).
     return JobCreated(
         job_id=job.job_id,
         status_url=f"/api/jobs/{job.job_id}",
@@ -245,8 +279,19 @@ async def _run_job_task(job_id: str) -> None:
         job.state = JobState.running
         job.step = "queued"
         job.message = "Starting"
-        await asyncio.to_thread(run_job, job, None)
+        try:
+            await asyncio.to_thread(run_job, job, None)
+        except Exception as e:  # run_job publishes its own failures; this is only the last-resort net
+            log.exception("job %s worker crashed", job_id)
+            if job.finished_at is None:  # never strand a job in "running" because its worker raised
+                message = f"worker crashed ({type(e).__name__})"
+                job.update(state=JobState.failed, error=message)
+                progress_manager.publish(
+                    job.job_id,
+                    {"job_id": job.job_id, "step": "failed", "message": message, "percent": 100.0, "state": "failed"},
+                )
         await asyncio.to_thread(registry.evict_expired, settings.job_ttl_seconds)
+        prune_download_locks()
 
 
 @router.get("/jobs/{job_id}", response_model=JobStatus)
@@ -269,6 +314,12 @@ async def get_job(job_id: str, _user: str = Depends(require_auth)) -> JobStatus:
 
 
 _download_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+def prune_download_locks() -> None:
+    """Drop per-job download locks whose job is no longer registered (deleted or evicted)."""
+    for job_id in set(_download_locks) - registry.job_ids():
+        _download_locks.pop(job_id, None)
 
 
 async def _archive_zip(job: Job) -> Path:
@@ -371,6 +422,7 @@ async def delete_job(job_id: str, _user: str = Depends(require_auth)) -> JSONRes
     zip_path = job_zip_path(job_id)
     zip_path.unlink(missing_ok=True)
     registry.remove(job_id)
+    _download_locks.pop(job_id, None)
     return JSONResponse({"deleted": job_id})
 
 

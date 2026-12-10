@@ -94,3 +94,38 @@ def test_detect_scenes_closes_the_video_even_when_closing_raises(monkeypatch: py
     monkeypatch.setattr(scenedetect, "SceneManager", FakeManager)
     monkeypatch.setattr(scenedetect, "AdaptiveDetector", lambda **kwargs: object())
     assert detect_scenes(video, probe(video)) == [1.0]
+
+
+def test_detect_scenes_propagates_cancellation_raised_mid_detection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, media: Any) -> None:
+    """A cancel landing during detection is not swallowed as a detection failure."""
+    from autoclip.core.events import Cancelled, CancelToken
+
+    token = CancelToken()
+    closed: list[bool] = []
+
+    class FakeVideo:
+        def close(self) -> None:
+            closed.append(True)
+
+    class FakeManager:
+        auto_downscale = False
+
+        def add_detector(self, _detector: object) -> None:
+            pass
+
+        def detect_scenes(self, video: object) -> None:
+            token.cancel()  # the user cancels while detection is running
+
+        def get_scene_list(self) -> list[object]:
+            return []
+
+    import scenedetect
+
+    video = tmp_path / "fake.mp4"
+    video.write_bytes(media.silent.read_bytes())
+    monkeypatch.setattr(scenedetect, "open_video", lambda *args, **kwargs: FakeVideo())
+    monkeypatch.setattr(scenedetect, "SceneManager", FakeManager)
+    monkeypatch.setattr(scenedetect, "AdaptiveDetector", lambda **kwargs: object())
+    with pytest.raises(Cancelled):
+        detect_scenes(video, probe(video), cancel=token)
+    assert closed == [True]  # the decoder is still closed on the way out

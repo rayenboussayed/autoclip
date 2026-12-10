@@ -9,8 +9,8 @@ import inspect
 import io
 import logging
 import os
+import re
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 P = ParamSpec("P")
 R = TypeVar("R")
 LOG = logging.getLogger("autoclip")
-_TRACE_DEPTH = threading.local()
 
 
 def _resources() -> ResourceMonitor | None:
@@ -231,48 +230,8 @@ def traced(
         op = label or fn.__qualname__
         callback_name = getattr(fn, "__name__", "<unknown>")
 
-        if inspect.iscoroutinefunction(fn):
-
-            @functools.wraps(fn)
-            async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                _TRACE_DEPTH.depth = getattr(_TRACE_DEPTH, "depth", 0) + 1
-                t0 = time.perf_counter()
-                print(f"[START] {callback_name}")
-                LOG.log(level, "START %s | %s", op, health_check(op))
-                try:
-                    result = await fn(*args, **kwargs)
-                except BaseException as exc:
-                    elapsed = time.perf_counter() - t0
-                    LOG.error("FAIL  %s | %.3fs | %s: %s", op, elapsed, type(exc).__name__, exc)
-                    _TRACE_DEPTH.depth -= 1
-                    raise
-                elapsed = time.perf_counter() - t0
-                print(f"[END] {callback_name} - Elapsed time: {elapsed:.6f} seconds")
-                monitor = _resources()
-                if monitor is None:
-                    LOG.log(level, "END   %s | %.3fs | bootstrap", op, elapsed)
-                else:
-                    LOG.log(level, "END   %s | %.3fs | %s", op, elapsed, monitor.brief())
-                    monitor.after_operation(op)
-                _TRACE_DEPTH.depth -= 1
-                return cast(R, result)
-
-            return cast(Callable[P, R], async_wrapper)
-
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            _TRACE_DEPTH.depth = getattr(_TRACE_DEPTH, "depth", 0) + 1
-            t0 = time.perf_counter()
-            print(f"[START] {callback_name}")
-            LOG.log(level, "START %s | %s", op, health_check(op))
-            try:
-                result = fn(*args, **kwargs)
-            except BaseException as exc:
-                elapsed = time.perf_counter() - t0
-                LOG.error("FAIL  %s | %.3fs | %s: %s", op, elapsed, type(exc).__name__, exc)
-                _TRACE_DEPTH.depth -= 1
-                raise
-            elapsed = time.perf_counter() - t0
+        def finish(elapsed: float) -> None:
+            """The shared END line + resource rebalance for both wrapper flavours."""
             print(f"[END] {callback_name} - Elapsed time: {elapsed:.6f} seconds")
             monitor = _resources()
             if monitor is None:
@@ -280,7 +239,39 @@ def traced(
             else:
                 LOG.log(level, "END   %s | %.3fs | %s", op, elapsed, monitor.brief())
                 monitor.after_operation(op)
-            _TRACE_DEPTH.depth -= 1
+
+        def fail(t0: float, exc: BaseException) -> None:
+            """The shared FAIL line for both wrapper flavours."""
+            LOG.error("FAIL  %s | %.3fs | %s: %s", op, time.perf_counter() - t0, type(exc).__name__, exc)
+
+        if inspect.iscoroutinefunction(fn):
+
+            @functools.wraps(fn)
+            async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                t0 = time.perf_counter()
+                print(f"[START] {callback_name}")
+                LOG.log(level, "START %s | %s", op, health_check(op))
+                try:
+                    result = await fn(*args, **kwargs)
+                except BaseException as exc:
+                    fail(t0, exc)
+                    raise
+                finish(time.perf_counter() - t0)
+                return cast(R, result)
+
+            return cast(Callable[P, R], async_wrapper)
+
+        @functools.wraps(fn)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            t0 = time.perf_counter()
+            print(f"[START] {callback_name}")
+            LOG.log(level, "START %s | %s", op, health_check(op))
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                fail(t0, exc)
+                raise
+            finish(time.perf_counter() - t0)
             return result
 
         return cast(Callable[P, R], wrapper)
@@ -295,23 +286,46 @@ def traced(
     return decorate
 
 
+_SENSITIVE_KEY_PARTS = {
+    "token",
+    "key",
+    "auth",
+    "sig",
+    "signature",
+    "secret",
+    "password",
+    "pass",
+    "passwd",
+    "bearer",
+    "apikey",
+    "credential",
+    "credentials",
+}
+
+
+def _is_sensitive_key(name: str) -> bool:
+    """True when any ``-``/``_``-separated segment of a parameter name looks secret-bearing."""
+    return any(part in _SENSITIVE_KEY_PARTS for part in re.split(r"[-_]", name.lower()))
+
+
 def redact_url(raw: str) -> str:
-    """Return a URL with secret-ish query parameters redacted for logging, never password/full token."""
+    """Return a URL safe to log: userinfo passwords and secret-ish query values replaced, fragment dropped."""
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
     try:
         parsed = urlsplit(str(raw))
     except ValueError:
         return str(raw)
-    if parsed.fragment or parsed.query:
-        sensitive = {"token", "key", "auth", "sig", "signature", "secret", "password", "pass", "bearer"}
-        kept = [
-            (k, "<redacted>" if k.split("-", 1)[-1].lower() in sensitive or len(v) > 48 else v)
-            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-        ]
-        safe_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(kept, doseq=True), None))
-        return safe_url
-    return str(raw)
+    # The password half of userinfo is a secret even when the URL has no query string.
+    safe_netloc = parsed.netloc
+    if "@" in parsed.netloc:
+        userinfo, hostport = parsed.netloc.rsplit("@", 1)
+        if ":" in userinfo:
+            safe_netloc = f"{userinfo.split(':', 1)[0]}:<redacted>@{hostport}"
+    if not (parsed.fragment or parsed.query) and safe_netloc == parsed.netloc:
+        return str(raw)
+    kept = [(k, "<redacted>" if _is_sensitive_key(k) or len(v) > 48 else v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)]
+    return urlunsplit((parsed.scheme, safe_netloc, parsed.path, urlencode(kept, doseq=True), None))
 
 
 def safe_path_text(path: Path, *, home: Path | None = None) -> str:

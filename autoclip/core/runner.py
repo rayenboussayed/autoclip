@@ -9,6 +9,7 @@ import multiprocessing
 import os
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
@@ -30,17 +31,21 @@ log = logging.getLogger("autoclip")
 def render_job(job: RenderJob) -> bool:
     """Render one clip and record the outcome in SQLite. Never raises (a failed clip must not stop the batch)."""
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    if os.getpid() != job.parent_pid:  # fresh interpreter: rebuild logging and the resource monitor
-        setup_logging(job.log_file, default_level(), None)
-        RESOURCES.configure(job.cfg)
     t0 = time.perf_counter()
-    threads = min(job.threads or RESOURCES.encoding_thread_budget(), RESOURCES.encoding_thread_budget())
-    job = replace(job, threads=threads)
-    store = Store(job.db_path)
-    cache = Cache(store, RESOURCES)
+    # Everything below is inside the try: even worker bootstrap (logging, resource monitor,
+    # thread budget, database) must fail the clip, never the batch.
+    store: Store | None = None
+    cache: Cache | None = None
     vclip = None
     m = job.moment
     try:
+        if os.getpid() != job.parent_pid:  # fresh interpreter: rebuild logging and the resource monitor
+            setup_logging(job.log_file, default_level(), None)
+            RESOURCES.configure(job.cfg)
+        threads = min(job.threads or RESOURCES.encoding_thread_budget(), RESOURCES.encoding_thread_budget())
+        job = replace(job, threads=threads)
+        store = Store(job.db_path)
+        cache = Cache(store, RESOURCES)
         from moviepy import VideoFileClip
 
         log.info("[%d] rendering %s (%.1f-%.1fs, %d threads)", job.clip_id, safe_path_text(job.dst), m.start, m.end, threads)
@@ -67,21 +72,36 @@ def render_job(job: RenderJob) -> bool:
         return True
     except Exception as e:
         log.exception("[%d] render failed", job.clip_id)
-        store.finish_clip(
-            job.clip_id,
-            ok=False,
-            file=job.dst.name,
-            wall=time.perf_counter() - t0,
-            error=f"{type(e).__name__}: {e}",
-            peak_rss=RESOURCES.peak_rss,
-        )
+        if store is not None:  # without an open database there is nowhere to record the failure
+            try:
+                store.finish_clip(
+                    job.clip_id,
+                    ok=False,
+                    file=job.dst.name,
+                    wall=time.perf_counter() - t0,
+                    error=f"{type(e).__name__}: {e}",
+                    peak_rss=RESOURCES.peak_rss,
+                )
+            except Exception:  # recording the failure must not break the never-raises contract either
+                log.warning("[%d] could not record the failure in the database", job.clip_id, exc_info=True)
         return False
     finally:
+        # Each close is isolated: a failing close must neither escape nor skip the remaining closes.
         if vclip is not None:
-            vclip.close()
-        cache.close()
-        store.close()
+            _close_quietly(vclip.close, "the source clip")
+        if cache is not None:
+            _close_quietly(cache.close, "the cache")
+        if store is not None:
+            _close_quietly(store.close, "the database")
         gc.collect()
+
+
+def _close_quietly(close: Callable[[], None], what: str) -> None:
+    """Run one teardown close, logging (never raising) a failure: render_job must not raise."""
+    try:
+        close()
+    except Exception:
+        log.warning("could not close %s after rendering", what, exc_info=True)
 
 
 @traced("render_all")

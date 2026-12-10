@@ -4,6 +4,13 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
+## [4.0.8] — 2026-12-08 20:24:39 UTC (commit `f3865ee`)
+
+- refactor: whole-repo audit pass (`docs/refactor-audit-4.0.7.md` has the slice list, evidence, and the deliberately-deferred items). Highlights: the optimizer no longer loads whole MP4s into RAM to publish segments; `render_job` cannot raise even when its database cannot open; `scan_audio` vectorises its per-block loudness; caption screens share one timed walk between the `.srt` sidecar and the burn-in and join incrementally instead of rebuilding per word; server jobs cannot strand in `running`, uploads get a 1 MiB config cap with HTTP 413, the job page connects over the WebSocket with a one-time ticket, and symlinked clips are no longer listed (the ZIP never archived them); download bootstrap failures surface as actionable errors instead of raw yt-dlp internals.
+- security: log redaction strips URL userinfo passwords and matches secret-bearing parameter names on `_` as well as `-`; subtitle language codes from remote info dicts are validated before they reach file paths, and subtitle conversion is time-bounded; WebSocket tickets compare in constant time as bytes under a lock.
+- fix: scene-detection cancellation is no longer swallowed as a detection failure; a crash-truncated empty transcript partial no longer crashes resume; the speech-enhancement SNR gate now measures 16 kHz audio in 20 ms frames (it used 44.1 kHz frames); the native Tk theme lookup now matches `platform.system()` values (`Windows`/`Darwin`), so the vista/aqua themes are reachable again.
+- test: `integration` marker registered with `make test-integration` / `make test-offline` targets; regression tests for every slice above. Dependencies refreshed to the latest stable within the existing ranges (the resolver picks them per Python; `numpy`/`av` stay unbounded so the 3.11 leg keeps working), `sherpa-onnx` raised from `<2` to the 2.x line with keyword constructors (verified against the real model), and the MoviePy/Pillow override path is unchanged.
+
 ## [4.0.7] — 2026-12-07 19:24:04 UTC (commit `74945c2`)
 
 - security: download filename handling now drops control characters and NUL bytes; the sidecar sweep ignores symlinked entries; server `_safe_filename` sanitises the same way (path traversal / control chars); server ZIP packaging contains symlinked paths; `Store.close()` is idempotent and supports the context-manager protocol (rollback on error, no double-close).

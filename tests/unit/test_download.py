@@ -361,6 +361,27 @@ def test_write_srt_converts_other_formats_with_ffmpeg(tmp_path: Path) -> None:
     assert "hello" in text and "-->" in text
 
 
+def test_write_srt_times_out_instead_of_hanging_in_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    def _hang(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired("ffmpeg", 60)
+
+    monkeypatch.setattr("subprocess.run", _hang)
+    source = tmp_path / "a.vtt"
+    source.write_text(vtt(1, 2), encoding="utf-8")
+    with pytest.raises(DownloadError, match="timed out"):
+        download._write_srt(source, tmp_path / "out.srt", None, lambda data: "")
+
+
+def test_subtitle_languages_reject_path_like_codes() -> None:
+    from autoclip.core.download import subtitles as subtitles_mod
+
+    assert subtitles_mod._subtitle_languages({"language": "../../evil"}) == ["en"]
+    assert subtitles_mod._subtitle_languages({"language": "pt-BR", "original_language": "en"}) == ["pt-br", "en"]
+    assert subtitles_mod._subtitle_languages({}) == ["en"]
+
+
 def test_write_srt_rejects_empty_and_unconvertible_files(tmp_path: Path) -> None:
     empty = tmp_path / "a.srt"
     empty.write_text("", encoding="utf-8")
@@ -570,6 +591,32 @@ def test_missing_yt_dlp_is_an_actionable_error(media: Media, tmp_path: Path, mon
         Downloader(cfg)
 
 
+def test_incompatible_yt_dlp_is_an_actionable_error(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A renamed supported_js_runtimes private surfaces as guidance, not a raw AttributeError."""
+    import sys
+    import types
+
+    class _YtDlpError(Exception):
+        pass
+
+    fake = types.ModuleType("yt_dlp")
+    fake.YoutubeDL = object  # type: ignore[attr-defined]
+    extractor_mod = types.ModuleType("yt_dlp.extractor")
+    extractor_mod.get_info_extractor = lambda name: object()  # type: ignore[attr-defined]
+    globals_mod = types.ModuleType("yt_dlp.globals")
+    globals_mod.supported_js_runtimes = types.SimpleNamespace()  # type: ignore[attr-defined]  # no .value: the renamed-private case
+    utils_mod = types.ModuleType("yt_dlp.utils")
+    utils_mod.YoutubeDLError = _YtDlpError  # type: ignore[attr-defined]
+    utils_mod.dfxp2srt = lambda data: ""  # type: ignore[attr-defined]
+    utils_mod.download_range_func = lambda *a, **k: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "yt_dlp", fake)
+    monkeypatch.setitem(sys.modules, "yt_dlp.extractor", extractor_mod)
+    monkeypatch.setitem(sys.modules, "yt_dlp.globals", globals_mod)
+    monkeypatch.setitem(sys.modules, "yt_dlp.utils", utils_mod)
+    with pytest.raises(DownloadError, match="incompatible"):
+        Downloader(make_cfg(media, tmp_path / "out"))
+
+
 def test_runtime_config_autoprobes_the_first_available_runtime() -> None:
     class Missing:
         def __init__(self) -> None:
@@ -625,7 +672,7 @@ def test_call_translates_yt_dlp_rate_limit_and_plain_errors(dl_factory: Any) -> 
 def test_cache_load_rejects_corrupt_entries(dl_factory: Any) -> None:
     dl = dl_factory(download={})
     dl.root.mkdir(parents=True, exist_ok=True)
-    key = dl._cache_key("youtube", "https://example.com/v", dl.cfg.download)
+    key = dl._cache_key("https://example.com/v", dl.cfg.download)
     cache = dl.root / "autoclip-cache.json"
     cache.write_text(json.dumps({key: ["not-a-dict"]}), encoding="utf-8")
     assert dl._cache_load("youtube", "https://example.com/v", dl.cfg.download) is None
@@ -651,14 +698,29 @@ def test_cache_store_recovers_from_a_broken_cache_file(dl_factory: Any, monkeypa
     dl.root.mkdir(parents=True, exist_ok=True)
     cache_file = dl.root / "autoclip-cache.json"
     cache_file.write_text("[1, 2]", encoding="utf-8")  # not an object: the store starts fresh
-    dl._cache_store("youtube", "https://example.com/v", dl.cfg.download, [])
+    dl._cache_store("https://example.com/v", dl.cfg.download, [])
     assert isinstance(json.loads(cache_file.read_text(encoding="utf-8")), dict)
     bad = dl.root / "bad.json"
     bad.write_text("[1]", encoding="utf-8")
     with pytest.raises(ValueError, match="does not contain a JSON object"):
         read_json(bad)
-    monkeypatch.setattr(Path, "replace", lambda self, other: (_ for _ in ()).throw(OSError("nope")))
-    dl._cache_store("youtube", "https://example.com/v2", dl.cfg.download, [])  # a write failure is not fatal
+    monkeypatch.setattr(download_core, "atomic_write_json", lambda path, data: (_ for _ in ()).throw(OSError("nope")))
+    dl._cache_store("https://example.com/v2", dl.cfg.download, [])  # a write failure is not fatal
+
+
+def test_cache_load_restores_each_entry_own_platform(dl_factory: Any) -> None:
+    """A playlist entry cached under its own family keeps that platform on a cache hit."""
+    from autoclip.core.models import Downloaded
+
+    dl = dl_factory(download={})
+    dl.root.mkdir(parents=True, exist_ok=True)
+    media = dl.root / "clip.mp4"
+    media.write_bytes(b"x")
+    (dl.root / "clip.info.json").write_text("{}", encoding="utf-8")
+    entry = Downloaded(path=media, name="clip", platform="tiktok", subtitle=None, subtitle_manual=False)
+    dl._cache_store("https://example.com/v", dl.cfg.download, [entry])
+    loaded = dl._cache_load("youtube", "https://example.com/v", dl.cfg.download)
+    assert loaded is not None and loaded[0].platform == "tiktok"
 
 
 def test_rate_limited_reads_code_and_status() -> None:
@@ -827,18 +889,17 @@ def test_entry_family_reads_the_extractor_its_key_or_the_url(dl_factory: Any) ->
 def test_prepare_deduplicates_names_and_reuses_the_cache(dl_factory: Any) -> None:
     dl = dl_factory(download={})
     full = info(video_format("137", 1920, 1080), title="Same", video_id="id")
-    settings = dl._settings("youtube")
-    name, directory, prefix, cached = dl._prepare(full, "youtube", settings, Choice("137"), None)
+    name, directory, prefix, cached = dl._prepare(full, Choice("137"), None)
     assert (name, prefix, cached) == ("Same [id]", "Same [id] [137]", None)
     media = directory / f"{prefix}.mp4"
     media.write_bytes(b"x")
     # the same format is in the cache: the same name is returned, not a numbered one
-    assert dl._prepare(full, "youtube", settings, Choice("137"), None)[3] == media
+    assert dl._prepare(full, Choice("137"), None)[3] == media
 
     # another format of the same video caches under another prefix but must not reuse the name:
     # the name is the output/work folder, which would otherwise be shared by two clips
     other = info(video_format("22", 1280, 720), title="Same", video_id="id")
-    other_name, _, other_prefix, other_cached = dl._prepare(other, "youtube", settings, Choice("22"), None)
+    other_name, _, other_prefix, other_cached = dl._prepare(other, Choice("22"), None)
     assert (other_name, other_prefix, other_cached) == ("Same [id] (2)", "Same [id] (2) [22]", None)
 
     duplicate = info(video_format("137", 1920, 1080), title="Same", video_id="id")
@@ -846,18 +907,17 @@ def test_prepare_deduplicates_names_and_reuses_the_cache(dl_factory: Any) -> Non
     dl2 = dl_factory(download={})
     dl2._used = dl._used
     dl2.root = dl.root
-    assert dl2._prepare(duplicate, "youtube", settings, Choice("137"), None)[0] == "Same [id] (3)"
+    assert dl2._prepare(duplicate, Choice("137"), None)[0] == "Same [id] (3)"
 
     # a different id is a different name
     other = info(video_format("137", 1920, 1080), title="Same", video_id="other")
-    assert dl._prepare(other, "youtube", settings, Choice("137"), None)[0] == "Same [other]"
+    assert dl._prepare(other, Choice("137"), None)[0] == "Same [other]"
 
 
 def test_prepare_adds_the_range_to_the_prefix(dl_factory: Any) -> None:
     dl = dl_factory(download={})
     full = info(video_format("137", 1920, 1080), title="T", video_id="i")
-    settings = parse(DownloadCfg, {"time_range": "00:10-00:20"})
-    name, directory, prefix, _ = dl._prepare(full, "youtube", settings, Choice("137"), (10.0, 20.0))
+    name, directory, prefix, _ = dl._prepare(full, Choice("137"), (10.0, 20.0))
     assert name == "T [i] [10-20s]"
     assert prefix == "T [i] [137] [10-20s]"
     assert directory == dl.root
@@ -866,7 +926,7 @@ def test_prepare_adds_the_range_to_the_prefix(dl_factory: Any) -> None:
 def test_prepare_without_an_id_does_not_add_brackets(dl_factory: Any) -> None:
     dl = dl_factory(download={})
     full = {"title": "Only title", "formats": [video_format("137", 1920, 1080)]}
-    name, _, prefix, _ = dl._prepare(full, "youtube", dl._settings("youtube"), Choice("137"), None)
+    name, _, prefix, _ = dl._prepare(full, Choice("137"), None)
     assert name == "Only title"
     assert prefix == "Only title [137]"
 
@@ -1422,6 +1482,59 @@ def test_call_translates_every_yt_dlp_error() -> None:
         dl._call(fail)
 
 
+def test_youtube_dl_construction_errors_are_translated() -> None:
+    """yt-dlp validates params in the constructor; that failure is a DownloadError like any other."""
+    from yt_dlp.utils import YoutubeDLError
+
+    class _BrokenYdl:
+        def __init__(self, params: Any) -> None:
+            raise YoutubeDLError("ERROR: bad params")
+
+    dl = object.__new__(Downloader)
+    dl._ytdl_error = YoutubeDLError
+    dl._YoutubeDL = _BrokenYdl
+    with pytest.raises(DownloadError, match="bad params"):
+        dl._run_ydl({}, "https://example.com/v", download=False)
+
+
+def test_youtube_dl_entry_errors_are_translated() -> None:
+    """A renamed yt-dlp internal surfacing as AttributeError on entry is a DownloadError too."""
+
+    class _BrokenEntry:
+        def __enter__(self) -> Any:
+            raise AttributeError("module has no attribute 'supported_js_runtimes'")
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    dl = object.__new__(Downloader)
+    from yt_dlp.utils import YoutubeDLError
+
+    dl._ytdl_error = YoutubeDLError
+    dl._YoutubeDL = cast(Any, lambda params: _BrokenEntry())
+    with pytest.raises(DownloadError, match="supported_js_runtimes"):
+        dl._run_ydl({}, "https://example.com/v", download=False)
+
+
+def test_youtube_dl_entry_type_errors_are_translated() -> None:
+    """A renamed yt-dlp internal can also surface as TypeError on entry; same translation."""
+
+    class _BrokenEntry:
+        def __enter__(self) -> Any:
+            raise TypeError("unexpected keyword argument 'js_runtimes'")
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    dl = object.__new__(Downloader)
+    from yt_dlp.utils import YoutubeDLError
+
+    dl._ytdl_error = YoutubeDLError
+    dl._YoutubeDL = cast(Any, lambda params: _BrokenEntry())
+    with pytest.raises(DownloadError, match="js_runtimes"):
+        dl._run_ydl({}, "https://example.com/v", download=False)
+
+
 # ------------------------------------------------------------------------- sidecars
 
 
@@ -1514,7 +1627,7 @@ def test_sidecars_save_every_requested_file_and_convert_the_subtitles(media: Med
     assert not (dl.root / f"{prefix}.subtitle.en.vtt").exists()
     for name in ("mp4", "info.json", "auto.en.srt"):
         assert (dl.root / f"{prefix}.{name}").is_file(), name
-    assert dl._complete(dl.root, prefix, dl._settings("youtube"))
+    assert dl._complete(dl.root, prefix)
 
     params = fake.sidecar_calls[0].params
     assert params["skip_download"] is True
@@ -1587,15 +1700,14 @@ def test_complete_requires_every_requested_sidecar(tmp_path: Path, dl_factory: A
     dl = dl_factory(download={})
     directory = tmp_path / "files"
     directory.mkdir()
-    settings = dl._settings("youtube")
     prefix = "p"
-    assert not dl._complete(directory, prefix, settings)
+    assert not dl._complete(directory, prefix)
     (directory / f"{prefix}.info.json").write_text("{}", encoding="utf-8")
-    assert not dl._complete(directory, prefix, settings)  # the subtitles are still missing
+    assert not dl._complete(directory, prefix)  # the subtitles are still missing
     (directory / f"{prefix}.auto.en.srt").write_text(srt(1, 2), encoding="utf-8")
-    assert dl._complete(directory, prefix, settings)
+    assert dl._complete(directory, prefix)
     (directory / "nothing.info.json").write_text("{}", encoding="utf-8")
-    assert not dl._complete(directory, "nothing", settings)  # subtitles still missing
+    assert not dl._complete(directory, "nothing")  # subtitles still missing
 
 
 def test_subtitle_for_follows_the_policy_and_the_transcript_mode(tmp_path: Path, dl_factory: Any) -> None:

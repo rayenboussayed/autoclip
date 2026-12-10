@@ -12,20 +12,30 @@
 </div>
 <script>
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(proto + '://' + location.host + '/api/jobs/{{ job.job_id | tojson }}/ws');
-  ws.onmessage = (ev) => {
-    const d = JSON.parse(ev.data);
-    if (d.keepalive) return;
-    const bar = document.getElementById('bar');
-    bar.value = d.percent || 0;
-    document.getElementById('step').textContent = d.step + ' - ' + d.message;
-    if (d.state === 'completed') {
-      document.getElementById('download').style.display = 'inline-flex';
-      document.getElementById('files').innerHTML = '<p>Finished.</p>';
-    }
-    if (d.state === 'failed') {
-      document.getElementById('step').className = 'text-error';
-    }
-  };
+  // Browsers cannot send Basic auth on a WebSocket: mint a one-time ticket, then connect with it.
+  // The job id is concatenated as a JS value (tojson), never interpolated into the URL string.
+  async function connect() {
+    const res = await fetch('/api/jobs/' + {{ job.job_id | tojson }} + '/ticket', {method: 'POST'});
+    if (!res.ok) throw new Error('ticket request failed: ' + res.status);
+    const {ticket} = await res.json();
+    const ws = new WebSocket(proto + '://' + location.host + '/api/jobs/' + {{ job.job_id | tojson }} + '/ws?ticket=' + encodeURIComponent(ticket));
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      if (d.keepalive) return;
+      const bar = document.getElementById('bar');
+      bar.value = d.percent || 0;
+      document.getElementById('step').textContent = d.step + ' - ' + d.message;
+      if (d.state === 'completed') {
+        document.getElementById('download').style.display = 'inline-flex';
+        document.getElementById('files').innerHTML = '<p>Finished.</p>';
+      }
+      if (d.state === 'failed') {
+        document.getElementById('step').className = 'text-error';
+      }
+    };
+  }
+  connect().catch(() => {
+    document.getElementById('step').textContent = 'Could not open the job stream.';
+  });
 </script>
 {% endblock %}

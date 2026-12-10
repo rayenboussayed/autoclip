@@ -171,6 +171,40 @@ def test_fetch_model_downloads_once_and_reuses_the_file(tmp_path: Path, monkeypa
     assert len(calls) == 1
 
 
+def test_fetch_model_never_hashes_an_oversized_cached_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized cache file is discarded unread, even when its digest would have matched.
+
+    The planted file's digest is registered as valid and the download serves the same bytes,
+    so without the size guard the file would be reused silently; with it, the oversized
+    download is rejected and the planted file is gone.
+    """
+    calls: list[str] = []
+    planted = b"x" * 65
+
+    class Response:
+        def read(self, _n: int = -1) -> bytes:
+            return planted
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def fake_urlopen(url: str, timeout: float = 0) -> Response:
+        calls.append(url)
+        return Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(denoise, "MAX_MODEL_BYTES", 64)
+    monkeypatch.setitem(denoise.SHERPA_MODEL_SHA256, "gtcrn_simple", hashlib.sha256(planted).hexdigest())
+    dest = tmp_path / "gtcrn_simple.onnx"
+    dest.write_bytes(planted)
+    with pytest.raises(OSError, match="larger than"):
+        fetch_model("gtcrn", tmp_path)
+    assert len(calls) == 3 and not dest.exists()  # retried the download, never reused the planted file
+
+
 def test_fetch_model_names_map_to_the_release_files() -> None:
     assert denoise.SHERPA_MODELS["gtcrn"] == "gtcrn_simple"
     assert set(denoise.SHERPA_MODELS) == {"gtcrn", "dpdfnet_baseline", "dpdfnet2", "dpdfnet4", "dpdfnet8"}
@@ -186,14 +220,16 @@ def test_an_invalid_model_is_reported(tmp_path: Path, monkeypatch: pytest.Monkey
             return False
 
     class Gtcrn:
-        model = ""
+        def __init__(self, **kwargs: Any) -> None:
+            self.model = str(kwargs.get("model", ""))
 
     class Dpdf:
-        model = ""
-        attenuation_limit_db = 0.0
+        def __init__(self, **kwargs: Any) -> None:
+            self.model = ""
+            self.attenuation_limit_db = kwargs.get("attenuation_limit_db", 0.0)
 
     class ModelConfig:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
     module: Any = ModuleType("sherpa_onnx")
@@ -280,8 +316,9 @@ def test_sherpa_denoiser_validates_and_returns_a_callable(tmp_path: Path, monkey
     module: Any = ModuleType("sherpa_onnx")
 
     class Fake:
-        def __init__(self) -> None:
-            self.model = ""
+        def __init__(self, **kwargs: Any) -> None:
+            self.model = str(kwargs.get("model", ""))
+            self.attenuation_limit_db = kwargs.get("attenuation_limit_db")
 
     class Config:
         def __init__(self, model: object) -> None:
@@ -297,8 +334,11 @@ def test_sherpa_denoiser_validates_and_returns_a_callable(tmp_path: Path, monkey
         def run(self, audio: NDArray[np.float32], _sample_rate: int = 16000) -> SimpleNamespace:
             return SimpleNamespace(samples=audio[::-1])
 
+    seen_kwargs: list[dict[str, object]] = []
+
     def FakeConfigArgs(*args: object, **kwargs: object) -> Config:
-        return Config(args[0] if args else None)
+        seen_kwargs.append(kwargs)
+        return Config(kwargs.get("gtcrn", args[0] if args else None))
 
     module.OfflineSpeechDenoiserGtcrnModelConfig = Fake
     module.OfflineSpeechDenoiserDpdfNetModelConfig = Fake
@@ -309,6 +349,9 @@ def test_sherpa_denoiser_validates_and_returns_a_callable(tmp_path: Path, monkey
     monkeypatch.setattr(denoise, "fetch_model", lambda model, directory, timeout=120.0: directory / "model.onnx")
     monkeypatch.setattr(denoise, "denoiser_threads", lambda mode: 4)
     denoiser = denoise._sherpa_denoise(tmp_path)
+    # The real 2.x binding is called with keywords; pin the exact names used.
+    assert seen_kwargs and set(seen_kwargs[0]) == {"gtcrn", "dpdfnet", "num_threads", "debug", "provider"}
+    assert seen_kwargs[0]["num_threads"] == 4 and seen_kwargs[0]["debug"] is False and seen_kwargs[0]["provider"] == "cpu"
     audio = np.arange(10, dtype=np.float32)
     assert denoiser(audio).tolist() == list(reversed(audio))
 

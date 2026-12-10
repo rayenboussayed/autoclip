@@ -289,7 +289,7 @@ server job produces good clips without any tuning.
 | environment variable | default | meaning |
 | --- | --- | --- |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | where uvicorn listens; set `HOST` to `0.0.0.0` and configure both `AUTH_*` to serve the API on the network |
-| `MAX_FILE_SIZE` | `1073741824` (1 GiB) | larger uploads get HTTP 413 |
+| `MAX_FILE_SIZE` | `1073741824` (1 GiB) | larger uploads get HTTP 413 (the optional config file / `config_json` is capped at 1 MiB regardless) |
 | `MAX_PENDING_JOBS` | `8` | queued-and-running cap; excess POSTs get HTTP 429 |
 | `CORS_ALLOW_ORIGINS` | `""` | comma-separated browser origins; empty = same-origin only; `*` allowed but without credentials |
 | `OUTPUT_DIR` / `CACHE_DIR` | `.server/outputs` / `.server/cache` | jobs, work folders and ZIPs |

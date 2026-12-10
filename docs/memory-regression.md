@@ -18,9 +18,9 @@ samples in a fast in-process run, ±10 % noise between runs).
 | Case | Budget | Measured (2026-11-13/18/19) |
 | --- | --- | --- |
 
-| M1 `process_video` on the 40 s fixture (now includes the always-on raw render) | 1500 MB | ~837 MB locally / ~1027 MB CI (2026-11-19; not recalibrated for the raw render) |
+| M1 `process_video` on the 40 s fixture (now includes the always-on raw render) | 1500 MB | ~837 MB locally / ~1027 MB CI (2026-11-19; predates the always-on raw render - budget kept, remeasure before tightening) |
 | M2 `prepare_source` many-parts assembly (bounded FFmpeg segments) | 400 MB | ~246 MB (2026-11-18) |
-| M3 one short clip from a 720p source, `quality=medium` (now includes the raw render) | 2000 MB | ~1161 MB (not recalibrated for the raw render) |
+| M3 one short clip from a 720p source, `quality=medium` (now includes the raw render) | 2000 MB | ~1161 MB (2026-11-13/18; predates the always-on raw render - budget kept, remeasure before tightening) |
 | M4 CLI subprocess on the fixture (parent + tree) | 600/1300 MB | ~216/990 MB (2026-11-22; the always-on raw render added a full-source encode) |
 | M5 CLI subprocess on the many-parts optimized path (parent + tree) | 600/1800 MB | ~216/1398 MB (2026-11-22; same cause) |
 | M9 `enhance_audio` advisory | 512 MB | ~322 MB |

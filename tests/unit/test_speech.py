@@ -83,7 +83,7 @@ def test_scan_merge_behavior() -> None:
 def test_stop_process_prefers_terminate_and_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
     from subprocess import TimeoutExpired
 
-    from autoclip.core.speech import _stop_process
+    from autoclip.core.media import stop_process
 
     class FakeProc:
         def __init__(self) -> None:
@@ -106,7 +106,7 @@ def test_stop_process_prefers_terminate_and_escalates(monkeypatch: pytest.Monkey
             self.killed = True
 
     proc = FakeProc()
-    _stop_process(proc)  # type: ignore[arg-type]
+    stop_process(proc)  # type: ignore[arg-type]
     assert proc.killed
 
 
@@ -155,7 +155,7 @@ def test_scan_returns_no_interval_for_a_tiny_tail_of_speech(monkeypatch: pytest.
 
 
 def test_stop_process_returns_immediately_when_the_child_already_exited(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autoclip.core.speech import _stop_process
+    from autoclip.core.media import stop_process
 
     class ExitedProc:
         def __init__(self) -> None:
@@ -168,7 +168,7 @@ def test_stop_process_returns_immediately_when_the_child_already_exited(monkeypa
             self.terminated = True
 
     proc = ExitedProc()
-    _stop_process(proc)  # type: ignore[arg-type]
+    stop_process(proc)  # type: ignore[arg-type]
     assert not proc.terminated
 
 

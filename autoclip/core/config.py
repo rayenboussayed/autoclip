@@ -631,7 +631,9 @@ def _coerce_defaults(cls: type, data: JsonValue, prefix: str = "") -> JsonValue:
     """Replace values that fail validation with the field defaults, recursively."""
     if not isinstance(data, dict):
         return data
-    hints = typing.get_type_hints(cls, globalns=globals())
+    # include_extras keeps Annotated metadata (Strict, StringConstraints): without it the
+    # per-field check is weaker than the real validation and patterned fields turn fatal.
+    hints = typing.get_type_hints(cls, globalns=globals(), include_extras=True)
     result = dict(data)
     for name in list(result):
         fields = getattr(cls, "__dataclass_fields__", {})

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -22,7 +22,7 @@ class ProgressEvent(BaseModel):
     message: str
     percent: float = 0.0
     state: JobState = JobState.running
-    at: datetime = Field(default_factory=datetime.utcnow)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class JobCreated(BaseModel):

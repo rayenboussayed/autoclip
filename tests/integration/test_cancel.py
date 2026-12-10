@@ -9,6 +9,8 @@ from autoclip.server.service import run_job
 from autoclip.server.state import Job
 from tests.support import install_stub_whisper, make_cfg
 
+pytestmark = pytest.mark.integration
+
 
 def test_cancel_marks_state_cancelled(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOCLIP_SERVER_INPROCESS", "1")

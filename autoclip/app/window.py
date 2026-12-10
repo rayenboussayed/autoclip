@@ -85,9 +85,10 @@ def system_theme() -> str:
     """The theme that looks native on this platform."""
     style = ttk.Style()
     names = style.theme_names()
+    # Keys are platform.system() display names ("Windows"/"Darwin"), not sys.platform values.
     wanted = {
-        "win32": ("vista", "winnative", "clam"),
-        "darwin": ("aqua", "clam"),
+        "Windows": ("vista", "winnative", "clam"),
+        "Darwin": ("aqua", "clam"),
     }.get(platform.system(), ("clam", "adwaita"))
     for name in wanted:
         if name in names:

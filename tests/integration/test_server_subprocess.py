@@ -17,6 +17,8 @@ from autoclip.server.service import run_job
 from autoclip.server.state import Job
 from tests.support import Media, bare_media, make_cfg
 
+pytestmark = pytest.mark.integration
+
 
 def _stub_packages(stubs: Path, marker: Path) -> None:
     """Write a byte-compile-free faster-whisper stub that records it was imported.
@@ -41,6 +43,29 @@ def _stub_packages(stubs: Path, marker: Path) -> None:
     )
     (fw / "utils.py").write_text("def download_model(*a, **kw):\n    return None\n", encoding="utf-8")
     (stubs / "ctranslate2.py").write_text("def get_cuda_device_count():\n    return 0\n", encoding="utf-8")
+    # The child is a fresh interpreter: it does not inherit the suite's mocked memory reads, and a
+    # loaded machine can drop its usable RAM below the Whisper loading floor (a correct refusal,
+    # but an intermittent test failure). sitecustomize runs at child startup, so it pins the two
+    # reads the engine's memory snapshot uses - psutil totals and the cgroup memory files.
+    (stubs / "sitecustomize.py").write_text(
+        "import pathlib\n"
+        "import psutil\n"
+        "_orig_vm = psutil.virtual_memory\n"
+        "def _vm():\n"
+        "    return _orig_vm()._replace(total=64 << 30, available=48 << 30)\n"
+        "psutil.virtual_memory = _vm\n"
+        "_orig_read_text = pathlib.Path.read_text\n"
+        "def _read_text(self, *a, **k):\n"
+        "    if str(self).startswith('/sys/fs/cgroup'):\n"
+        "        name = self.name\n"
+        "        if name in ('memory.max', 'memory.limit_in_bytes'):\n"
+        "            return str(64 << 30)\n"
+        "        if name in ('memory.current', 'memory.usage_in_bytes'):\n"
+        "            return str(1 << 30)\n"
+        "    return _orig_read_text(self, *a, **k)\n"
+        "pathlib.Path.read_text = _read_text\n",
+        encoding="utf-8",
+    )
 
 
 def test_run_job_over_the_subprocess_reentry(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

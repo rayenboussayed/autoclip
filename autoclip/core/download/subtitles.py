@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..config import DownloadCfg
 from ..errors import DownloadError
 from ..io import srt_time as _srt_time
 from ..media import external_env, ffmpeg_exe
@@ -62,13 +62,17 @@ def _write_srt(source: Path, target: Path, rng: tuple[float, float] | None, dfxp
         elif ext in ("ttml", "dfxp", "tt"):
             text = dfxp(source.read_bytes())
         else:
-            result = subprocess.run(
-                [ffmpeg_exe(), "-y", "-v", "error", "-i", str(source), "-c:s", "srt", str(temp)],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=external_env(),
-            )
+            try:
+                result = subprocess.run(
+                    [ffmpeg_exe(), "-y", "-v", "error", "-i", str(source), "-c:s", "srt", str(temp)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=external_env(),
+                    timeout=60,  # a hostile subtitle file must not hang the run in ffmpeg forever
+                )
+            except subprocess.TimeoutExpired as e:
+                raise DownloadError(f"ffmpeg timed out converting the {ext} subtitles") from e
             if result.returncode != 0 or not temp.is_file():
                 raise DownloadError(f"ffmpeg cannot convert the {ext} subtitles: {result.stderr.strip()[:200]}")
             text = temp.read_text(encoding="utf-8", errors="replace")
@@ -101,12 +105,20 @@ def _valid_srt(path: Path) -> bool:
         return False
 
 
-def _subtitle_languages(info: dict[str, Any], settings: DownloadCfg) -> list[str]:
-    """Languages to try for a downloaded subtitle set; derived when none are configured."""
+#: A language code is interpolated into subtitle file names, so it must be a bare code, never a path.
+_LANGUAGE_CODE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def _subtitle_languages(info: dict[str, Any]) -> list[str]:
+    """Languages to try for a downloaded subtitle set; derived when none are configured.
+
+    Only bare language codes survive (``en``, ``pt-br``): the values come from the remote info
+    dict and end up inside file paths, where ``../../x`` would escape the downloads folder.
+    """
     candidates: list[str] = []
     for key in ("language", "original_language"):
         value = info.get(key)
-        if isinstance(value, str) and value.strip():
+        if isinstance(value, str) and _LANGUAGE_CODE.match(value.strip().lower()):
             candidates.append(value.strip().lower())
     candidates.append("en")
     return list(dict.fromkeys(candidates))

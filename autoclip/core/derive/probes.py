@@ -6,6 +6,7 @@ these functions by name, so tests patch *this* module to inject exact measuremen
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -78,16 +79,17 @@ def load_state(path: Path) -> dict[str, Any] | None:
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     """Persist adaptive tuner state atomically; a write failure is a debug-level event, never fatal."""
+    tmp: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
         tmp.replace(path)
     except OSError:
-        try:
-            tmp.unlink(missing_ok=True)
-        except (OSError, UnboundLocalError):  # pragma: no cover
-            logging.getLogger("autoclip").debug("could not remove temporary adaptive state", exc_info=True)  # pragma: no cover
+        logging.getLogger("autoclip").debug("could not persist adaptive state to %s", path, exc_info=True)
+        if tmp is not None and tmp.exists():
+            with contextlib.suppress(OSError):  # removing the temp file is best-effort cleanup
+                tmp.unlink(missing_ok=True)
 
 
 def trend(samples: deque[float]) -> int:

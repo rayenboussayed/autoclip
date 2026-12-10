@@ -27,7 +27,7 @@ from .errors import AutoclipError
 from .events import Cancelled, CancelToken
 from .io import read_json
 from .log import traced
-from .media import AUDIO_SR, FRAME, atomic_write_bytes, atomic_write_json, external_env, ffmpeg_exe, frame_energy_db, probe
+from .media import AUDIO_SR, FRAME, atomic_write_json, external_env, ffmpeg_exe, frame_energy_db, probe, stop_process
 from .models import MediaInfo
 from .resources import RESOURCES
 from .speech import scan_audio
@@ -153,16 +153,7 @@ def _run(command: list[str], cancel: CancelToken | None = None, allow_failure: b
         try:
             while proc.poll() is None:
                 if cancel is not None:
-                    try:
-                        cancel.check()
-                    except BaseException:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=1.0)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait(timeout=1.0)
-                        raise
+                    cancel.check()  # the except below reaps the child before propagating
                 time.sleep(0.05)
             rc = proc.wait() or 0
             if rc and not allow_failure:
@@ -172,8 +163,7 @@ def _run(command: list[str], cancel: CancelToken | None = None, allow_failure: b
                 raise AutoclipError(f"ffmpeg failed while optimizing a video chunk ({detail})")
             return rc
         except BaseException:
-            proc.terminate()
-            time.sleep(0.05)
+            stop_process(proc)  # reap before callers unlink the child's partial output
             raise
 
 
@@ -346,8 +336,8 @@ def assemble_optimized(
                     wav = _wav_path(work, index)
                     _write_enhanced_wav(src, source_start, source_end, RESOURCES.encoding_thread_budget(), cfg, wav)
                     _run(_segment_command(src, wav, interval, info, cfg, part), cancel=cancel)
-                atomic_write_bytes(target, part.read_bytes())
-                part.unlink(missing_ok=True)
+                # Same-directory rename publishes the segment without ever holding the whole MP4 in RAM.
+                os.replace(part, target)
                 done[index] = {
                     "index": index,
                     "source_start": interval[0],
@@ -450,7 +440,8 @@ def assemble_optimized(
             tmp.unlink(missing_ok=True)
             raise AutoclipError("cannot concatenate the optimized video chunks")
     try:
-        atomic_write_bytes(target, tmp.read_bytes())
+        # Same-directory rename: the assembled file is never loaded into memory (it can be gigabytes).
+        os.replace(tmp, target)
     finally:
         # Cleanup must never mask the real error (a sharing violation on Windows would raise here).
         with contextlib.suppress(OSError):

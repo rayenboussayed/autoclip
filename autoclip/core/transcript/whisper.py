@@ -179,8 +179,8 @@ def _partial_load(path: Path, key: Mapping[str, Any], chunk_count: int) -> tuple
         if done > chunk_count:
             return [], None, 0
         return raw, language, done
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return [], None, 0
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, IndexError):
+        return [], None, 0  # IndexError: a crash-truncated empty partial has no header line
 
 
 def _release_whisper(model: Any | None) -> None:

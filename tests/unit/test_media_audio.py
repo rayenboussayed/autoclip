@@ -141,6 +141,7 @@ def test_load_window_audio_length_and_filters(media: Media) -> None:
 def test_frame_db_handles_short_input() -> None:
     assert len(frame_db(np.zeros(5, np.float32))) == 1
     assert len(frame_db(np.zeros(AUDIO_SR, np.float32))) == 50
+    assert len(frame_db(np.zeros(16000, np.float32), sr=16000)) == 50  # 20 ms frames at the caller's rate
 
 
 def test_enhance_audio_normalises_loudness_and_limits_peaks(media: Media) -> None:

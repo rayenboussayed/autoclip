@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -171,7 +172,7 @@ def _is_hevc(name: str) -> bool:
 
 
 @traced("encode_video")
-def encode(comp: MoviePyClip, dst: Path, fps: float, encoder: Encoder, threads: int, video: VideoCfg, quality: str) -> None:
+def encode(comp: MoviePyClip, dst: Path, fps: float, encoder: Encoder, threads: int, quality: str) -> None:
     """Write the chosen codec + AAC (yuv420p; faststart and the ``hvc1`` tag for MP4) with the ``encoder``."""
     t0 = time.perf_counter()
     mp4 = dst.suffix.lower() == ".mp4"
@@ -182,8 +183,6 @@ def encode(comp: MoviePyClip, dst: Path, fps: float, encoder: Encoder, threads: 
     # current working directory, so two same-stem clips rendered concurrently (e.g. short/talk/x.mp4 and
     # long/talk/x.mp4) raced each other and one lost its temp audio mid-encode. Give the temp audio a
     # unique path next to the output instead.
-    import uuid
-
     temp_audio = target.with_name(f".{target.stem}.{os.getpid()}-{uuid.uuid4().hex}.temp-audio.m4a")
     # MoviePy's ``write_videofile`` ignores its ``pixel_format`` argument, so a mask-bearing
     # CompositeVideoClip would otherwise reach libx265 as raw ``rgba`` (i444). Forcing the
@@ -320,6 +319,6 @@ def render_clip(vclip: MoviePyClip, job: RenderJob, store: Store, cache: Cache) 
         max(0.0, fg.duration - 0.1),
     )
     comp.save_frame(str(dst.with_suffix(".jpg")), t=cover_t, with_mask=False)
-    encode(comp, dst, float(fps), job.encoder, threads, cfg.video, cfg.quality)
+    encode(comp, dst, float(fps), job.encoder, threads, cfg.quality)
     del comp  # release the composite's frame buffer before returning
     return size, lines

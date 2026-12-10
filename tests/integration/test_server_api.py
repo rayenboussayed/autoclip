@@ -19,6 +19,8 @@ from autoclip.server import config as server_config  # noqa: E402
 from autoclip.server.main import create_app  # noqa: E402
 from tests.support import install_stub_whisper, make_cfg  # noqa: E402
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
@@ -145,25 +147,32 @@ def test_job_websocket_reports_terminal_state(client: TestClient, media: Any, mo
     assert finished["state"] == "completed", finished
 
 
-def test_create_job_sanitises_a_traversing_filename(client: TestClient, media: Any, tmp_path: Path) -> None:
+def test_create_job_sanitises_a_traversing_filename(
+    client: TestClient, media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A filename with path components is written inside the job folder, never outside it."""
+    install_stub_whisper(monkeypatch, media, {}, cuda=0)  # the background job must not download a real model
     response = client.post("/api/jobs", files={"file": ("../../escaped.mp4", media.video.read_bytes(), "video/mp4")})
     assert response.status_code == 201, response.text
     job_id = response.json()["job_id"]
-    assert (tmp_path / "out" / "jobs" / job_id / "escaped.mp4").is_file()
+    assert (tmp_path / "out" / "jobs" / job_id / "in-escaped.mp4").is_file()
     assert not (tmp_path / "escaped.mp4").exists()
 
 
-def test_create_job_sanitises_an_absolute_filename(client: TestClient, media: Any, tmp_path: Path) -> None:
+def test_create_job_sanitises_an_absolute_filename(client: TestClient, media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_stub_whisper(monkeypatch, media, {}, cuda=0)
     response = client.post("/api/jobs", files={"file": ("/tmp/escaped-absolute.mp4", media.video.read_bytes(), "video/mp4")})
     assert response.status_code == 201, response.text
     job_id = response.json()["job_id"]
-    assert (tmp_path / "out" / "jobs" / job_id / "escaped-absolute.mp4").is_file()
+    assert (tmp_path / "out" / "jobs" / job_id / "in-escaped-absolute.mp4").is_file()
     assert not (tmp_path / "out" / "escaped-absolute.mp4").exists()
 
 
-def test_create_job_falls_back_to_a_safe_name_for_dotdot(client: TestClient, media: Any, tmp_path: Path) -> None:
+def test_create_job_falls_back_to_a_safe_name_for_dotdot(
+    client: TestClient, media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_stub_whisper(monkeypatch, media, {}, cuda=0)
     response = client.post("/api/jobs", files={"file": ("..", media.video.read_bytes(), "video/mp4")})
     assert response.status_code == 201, response.text
     job_id = response.json()["job_id"]
-    assert (tmp_path / "out" / "jobs" / job_id / "upload.bin").is_file()
+    assert (tmp_path / "out" / "jobs" / job_id / "in-upload.bin").is_file()

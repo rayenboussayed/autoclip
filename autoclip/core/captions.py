@@ -8,7 +8,7 @@ import hashlib
 import logging
 import re
 import string
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -42,11 +42,16 @@ class Chunk(Span):
     words: list[Word] = field(default_factory=list)
 
 
+def _join_one(out: str, tok: str) -> str:
+    """Append one token to an already-joined string (the fold step of ``join_tokens``)."""
+    return tok if not out else out + ("" if CJK_CHAR.match(out[-1]) or CJK_CHAR.match(tok[0]) else " ") + tok
+
+
 def join_tokens(tokens: Sequence[str]) -> str:
     """Join with spaces, except around CJK/Thai characters which are written without spaces."""
     out = ""
     for tok in tokens:
-        out = tok if not out else out + ("" if CJK_CHAR.match(out[-1]) or CJK_CHAR.match(tok[0]) else " ") + tok
+        out = _join_one(out, tok)
     return out
 
 
@@ -79,14 +84,17 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
 
     for w in words:
         if current:
-            # Compute the candidate join only once per word instead of repeatedly inside the condition.
-            candidate_joined = join_tokens([x.text for x in current] + [w.text])
+            # Extending the cached join by one token is the same string as re-joining the whole
+            # chunk (join_tokens is a left fold), computed once instead of twice per word.
+            candidate_joined = _join_one(current_joined, w.text)
             if len(candidate_joined) > char_limit or w.end - current[0].start > CAPTION_MAX_SECONDS or w.start - current[-1].end > 0.8:
                 flush()
-                current_joined = ""
+                current_joined = w.text
+            else:
+                current_joined = candidate_joined
+        else:
+            current_joined = w.text
         current.append(w)
-        # Update the incremental join cache after appending.
-        current_joined = join_tokens([x.text for x in current])
         if w.text.endswith(ENDERS) or (re.search(r"[,;\uff0c\u3001\u060c]$", w.text) and len(current_joined) > 0.6 * char_limit):
             flush()
     flush()
@@ -459,6 +467,24 @@ def caption_screens(
     return make_chunks(cleaned, cfg.captions, size[0])
 
 
+def _timed_screens(
+    screens: Sequence[Chunk],
+    tl: Timeline,
+    cfg: Config,
+) -> Iterator[tuple[Chunk, tuple[float, float], str]]:
+    """Caption screens mapped onto the trimmed timeline: (chunk, span, display text) per kept screen.
+
+    The single chunk→span→uppercase walk shared by the .srt sidecar (``caption_cues``) and the
+    burn-in (``build_captions``), so the two can never drift apart.
+    """
+    for chunk in screens:
+        span = tl.map_range(chunk.start, chunk.end)
+        if span is None or span[1] - span[0] < 0.08:
+            continue
+        text = chunk.text.upper() if cfg.captions.uppercase else chunk.text
+        yield chunk, span, text
+
+
 def caption_cues(
     words: Sequence[Word],
     tl: Timeline,
@@ -467,14 +493,8 @@ def caption_cues(
     fillers: frozenset[str] | set[str] | None = None,
 ) -> list[Span]:
     """SubRip cues on the trimmed timeline, whether or not the text is burned into the video."""
-    cues: list[Span] = []
-    for chunk in caption_screens(words, cfg, size, fillers):
-        span = tl.map_range(chunk.start, chunk.end)
-        if span is None or span[1] - span[0] < 0.08:
-            continue
-        text = chunk.text.upper() if cfg.captions.uppercase else chunk.text
-        cues.append(Span(round(span[0], 2), round(span[1], 2), text))
-    return cues
+    screens = caption_screens(words, cfg, size, fillers)
+    return [Span(round(span[0], 2), round(span[1], 2), text) for _chunk, span, text in _timed_screens(screens, tl, cfg)]
 
 
 def build_captions(
@@ -507,11 +527,7 @@ def build_captions(
         params = (text, chosen, font_size, cc, max_w, active)
         sprites.append(Sprite(start, end, sprite_key(*params), functools.partial(render_text_image, *params)))
 
-    for chunk in chunks:
-        span = tl.map_range(chunk.start, chunk.end)
-        if span is None or span[1] - span[0] < 0.08:
-            continue
-        text = chunk.text.upper() if cc.uppercase else chunk.text
+    for chunk, span, text in _timed_screens(chunks, tl, cfg):
         chunk_font = font if font is not None and covers_letters(font, text) else find_font(text)
         lines.append(Span(round(span[0], 2), round(span[1], 2), text))
         if can_highlight(text) and len(text.split()) == len(chunk.words) and not any(w.pseudo for w in chunk.words):

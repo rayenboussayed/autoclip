@@ -399,7 +399,9 @@ def segs() -> list[Segment]:
 def test_store_fresh_wipes_previous_database(tmp_path: Path) -> None:
     path = tmp_path / "sub" / "a.db"
     s = Store(path)
+    assert s.has_transcript() is False
     s.put_segments(segs())
+    assert s.has_transcript() is True
     s.close()
     s = Store(path)
     assert len(s.light_segments()) == 3
@@ -632,6 +634,13 @@ def test_log_redaction_helpers() -> None:
     unrelated = redact_url("https://example.com/foo/bar?sig=hidden&k=v")
     assert "hidden" not in unrelated
     assert "sig=%3Credacted%3E" in unrelated or "sig=<redacted>" in unrelated
+
+    # Underscore-separated names are secret-bearing too, and a userinfo password never survives.
+    underscored = redact_url("https://example.com/?access_token=abc123&api_key=xyz&v=1")
+    assert "abc123" not in underscored and "xyz" not in underscored and "v=1" in underscored
+    userinfo = redact_url("https://alice:s3cr3t@example.com/watch?v=1")
+    assert "s3cr3t" not in userinfo and "alice" in userinfo and "example.com" in userinfo
+    assert "alice@example.com" in redact_url("https://alice@example.com/?v=1")
 
     home = Path.home()
     text = safe_path_text(home / "foo" / "bar.mp4")

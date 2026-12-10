@@ -57,8 +57,7 @@ CODEC_PATTERNS = {
 class DownloadPrefs:
     """What the format chooser needs to know about the run."""
 
-    quality: int  # target short side in pixels
-    audio_language: str | None = None  # None = the video's original language
+    quality: int  # target short side in pixels (the audio track always follows the original language)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,32 +149,24 @@ def _language_matches(fmt: YtFormat, language: str) -> bool:
     return bool(value) and (value == language or value.startswith((language + "-", language + "_")))
 
 
-def _audio_ranked(formats: list[YtFormat], prefs: DownloadPrefs, language: str) -> tuple[list[YtFormat], list[str]]:
-    """The audio-only formats best first (after the language filter), plus any warnings.
+def _audio_ranked(formats: list[YtFormat], language: str) -> list[YtFormat]:
+    """The audio-only formats best first, preferring the video's original language.
 
-    ``language`` is the original audio language of the video (``info["language"]``). It is only a
-    fallback for when ``audio_language`` is not set: a dubbed track must never win merely because
-    it has a slightly higher bitrate.
+    ``language`` is ``info["language"]``: a dubbed track must never win merely because it has a
+    slightly higher bitrate, so matching tracks rank first; when none match, bitrate decides.
     """
     audios = _audio_formats(formats)
-    if not audios:
-        return [], []
-    warnings: list[str] = []
-    wanted = (prefs.audio_language or "").strip().lower()
-    preferred = wanted or language
-    if preferred:
-        matching = [f for f in audios if _language_matches(f, preferred)]
+    if language:
+        matching = [f for f in audios if _language_matches(f, language)]
         if matching:
             audios = matching
-        elif wanted:
-            warnings.append(f"no audio track in language {prefs.audio_language!r}; using the default")
-    return sorted(audios, key=_audio_rank), warnings
+    return sorted(audios, key=_audio_rank)
 
 
-def _pick_audio(formats: list[YtFormat], prefs: DownloadPrefs, language: str) -> tuple[YtFormat | None, list[str]]:
-    """The best audio-only format, preferring the requested or original language."""
-    ranked, warnings = _audio_ranked(formats, prefs, language)
-    return (ranked[0] if ranked else None), warnings
+def _pick_audio(formats: list[YtFormat], language: str) -> YtFormat | None:
+    """The best audio-only format, preferring the original language."""
+    ranked = _audio_ranked(formats, language)
+    return ranked[0] if ranked else None
 
 
 def choose(info: YtInfo, prefs: DownloadPrefs) -> Choice:
@@ -183,7 +174,7 @@ def choose(info: YtInfo, prefs: DownloadPrefs) -> Choice:
 
     Args:
         info: the ``extract_info(..., download=False)`` result (its ``formats`` list is used).
-        prefs: the derived quality target and the requested audio language.
+        prefs: the derived quality target.
 
     Raises:
         DownloadError: if there is nothing downloadable.
@@ -207,10 +198,10 @@ def choose_candidates(info: YtInfo, prefs: DownloadPrefs) -> list[Choice]:
     videos = _video_formats(formats)
     language = str(info.get("language") or "").strip().lower()
     if not videos:
-        audio, audio_warnings = _pick_audio(formats, prefs, language)
+        audio = _pick_audio(formats, language)
         if audio is None:
             raise DownloadError("the URL offers no downloadable video or audio format")
-        return [Choice(str(audio.get("format_id") or "best"), tuple(audio_warnings), has_video=False)]
+        return [Choice(str(audio.get("format_id") or "best"), has_video=False)]
     ordered = sorted(
         videos,
         key=lambda f: (
@@ -222,22 +213,22 @@ def choose_candidates(info: YtInfo, prefs: DownloadPrefs) -> list[Choice]:
             str(f.get("format_id") or ""),
         ),
     )
-    audios, audio_warnings = _audio_ranked(formats, prefs, language)
+    audios = _audio_ranked(formats, language)
     candidates: list[Choice] = []
     audio_slot = 0
     for video in ordered:
         format_id = str(video.get("format_id") or "best")
         if str(video.get("acodec") or "").lower() != "none":
-            candidates.append(Choice(format_id, tuple(audio_warnings)))
+            candidates.append(Choice(format_id))
             continue
         if not audios:
-            candidates.append(Choice(format_id, tuple([*audio_warnings, "the chosen video format has no audio track"])))
+            candidates.append(Choice(format_id, ("the chosen video format has no audio track",)))
             continue
         # A stall can hit the audio stream too (see the SABR ``140-N`` suffixes): give every video-only
         # candidate the next-best audio id instead of pairing all of them with the one that failed.
         audio = audios[min(audio_slot, len(audios) - 1)]
         audio_slot += 1
-        candidates.append(Choice(f"{format_id}+{audio.get('format_id')}", tuple(audio_warnings)))
+        candidates.append(Choice(f"{format_id}+{audio.get('format_id')}"))
     return candidates
 
 

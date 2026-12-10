@@ -41,7 +41,7 @@ except Exception:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()  # lifespan always runs inside the app's event loop
     progress_manager.bind_loop(loop)
 
     async def evictor() -> None:
@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # A failing job folder must not kill the eviction loop.
             try:
                 await asyncio.to_thread(registry.evict_expired, settings.job_ttl_seconds)
+                api.prune_download_locks()
             except Exception as exc:
                 import logging
 

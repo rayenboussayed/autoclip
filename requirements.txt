@@ -17,4 +17,4 @@ tkinterdnd2>=0.7                  # drag and drop of video files (graceful fallb
 
 # optional: speech denoising and speech enhancement (both degrade gracefully when absent)
 noisereduce>=3.0
-sherpa-onnx>=1.13,<2
+sherpa-onnx>=2.0.4,<3

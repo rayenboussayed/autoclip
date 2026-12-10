@@ -137,16 +137,16 @@ def text_features(cands: Candidates, segs: Segs, lex: dict[str, Counter], kwfn: 
     names = sorted(lex)
     counts = np.zeros((len(segs), 3 + len(names) + (kwfn is not None)))
     question = np.zeros(len(segs), dtype=bool)
-    digit = np.zeros(len(segs), dtype=bool)
-    emphasis = np.zeros(len(segs), dtype=np.int64)
     for row, (_s, _e, text, _b) in enumerate(segs):
         counts[row, :3] = (count_units(text), sum(text.count(c) for c in _PUNCT_CHARS), len(_DIGITS_RE.findall(text)))
         counts[row, 3 : 3 + len(names)] = [lex[n](text) for n in names]
         if kwfn:
             counts[row, -1] = kwfn(text)
         question[row] = bool(_QUESTION_MARKS_RE.search(text))
-        digit[row] = bool(_DIGITS_RE.search(text))
-        emphasis[row] = int(lex["emphasis"](text))
+    # The hook's per-segment signals are read back from the counts already computed
+    # (the digit column, and the emphasis lexicon column) instead of rescanning each text.
+    digit = counts[:, 2] > 0
+    emphasis = counts[:, 3 + names.index("emphasis")].astype(np.int64) if "emphasis" in names else np.zeros(len(segs), dtype=np.int64)
     prefix = np.vstack([np.zeros((1, counts.shape[1])), np.cumsum(counts, axis=0)])
     sums = prefix[cands.j + 1] - prefix[cands.i]
     dur = np.maximum(cands.end - cands.start, 1.0)
@@ -321,7 +321,6 @@ def select_moments(
         elif not use_llm and text_mode and kind == "long":
             for m in found:
                 m.title = make_title(m.text, set(DEFAULT_FILLERS))
-        placements = list(taken)
         for m in sorted(found, key=lambda m: m.score or 0.0, reverse=True):
             original_span = (m.start, m.end)
             if text_mode:
@@ -332,10 +331,11 @@ def select_moments(
                 if not kcfg.min_seconds <= e - s <= kcfg.max_seconds:
                     s, e = m.start, m.end
             s, e = _nearest_cut(shots, s, SCENE_SNAP_RADIUS_SECONDS), _nearest_cut(shots, e, SCENE_SNAP_RADIUS_SECONDS)
-            if not kcfg.min_seconds <= e - s <= kcfg.max_seconds or _overlaps(s, e, placements):
+            # Overlap is tested against the original (unsnapped) spans in `taken`, so the padding or
+            # snapping of one clip can never shrink the exclusion zone another clip was picked against.
+            if not kcfg.min_seconds <= e - s <= kcfg.max_seconds or _overlaps(s, e, taken):
                 s, e = m.start, m.end
             m.start, m.end = s, e  # candidate windows already use the real timeline
-            placements.append(original_span)
             taken.append(original_span)
             m.title = m.title or make_title(m.text, frozenset(DEFAULT_FILLERS))
             m.source_start = timeline.to_source(m.start)

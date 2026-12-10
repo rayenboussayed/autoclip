@@ -12,6 +12,8 @@ from autoclip.server.service import run_job
 from autoclip.server.state import Job
 from tests.support import Media, install_stub_whisper
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.mark.parametrize("mode", ["highlights", "ranges"])
 def test_parity_process_video_vs_server_job(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:

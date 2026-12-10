@@ -74,8 +74,8 @@ def _collect_outputs(output_dir: Path) -> list[Path]:
     """Clip paths from every ``clips.json`` plus all uncaptioned derivatives under ``output_dir``.
 
     Every candidate is resolved and checked against ``output_dir`` so a crafted ``clips.json``
-    entry (or a symlink inside the tree) cannot escape the job folder. Symlinks are followed
-    only when their target stays inside ``output_dir``.
+    entry cannot escape the job folder. Symlinks are never listed: the ZIP never archives
+    through one, so listing one would promise a file the download cannot contain.
     """
     root = output_dir.resolve()
     outputs: list[Path] = []
@@ -102,8 +102,11 @@ def _collect_outputs(output_dir: Path) -> list[Path]:
             file_name = row if isinstance(row, str) else (row.get("file") if isinstance(row, dict) else None)
             if file_name:
                 # Containment check: prevent path traversal via crafted clips.json "file" values.
+                candidate = index_path.parent / str(file_name)
+                if candidate.is_symlink():  # the ZIP skips symlinks, so the API must not list them
+                    continue
                 try:
-                    clip_path = (index_path.parent / str(file_name)).resolve()
+                    clip_path = candidate.resolve()
                 except (OSError, RuntimeError):
                     continue
                 if clip_path.is_file() and clip_path.is_relative_to(root):
@@ -126,15 +129,21 @@ def _collect_outputs(output_dir: Path) -> list[Path]:
     return outputs
 
 
+def _prepare_job_dirs(job: Job) -> Path:
+    """Create the job's output and work folders (both run paths share this layout); returns the work folder."""
+    job.output_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = job.output_dir / ".work" / job.input_path.stem
+    work_dir.mkdir(parents=True, exist_ok=True)
+    return work_dir
+
+
 def _run_job_inprocess(job: Job, cfg: Config) -> None:
     """Run one job in this process (the test/debug path) and publish its terminal state."""
     from ..core.batch import run_batch
     from ..core.events import Reporter
     from ..core.hardware import pick_encoder
 
-    job.output_dir.mkdir(parents=True, exist_ok=True)
-    job.work_dir = job.output_dir / ".work" / job.input_path.stem
-    job.work_dir.mkdir(parents=True, exist_ok=True)
+    job.work_dir = _prepare_job_dirs(job)
     job.process = None
 
     def _sink(p: Progress) -> None:
@@ -164,11 +173,9 @@ def run_job(job: Job, cancel_event: _CancelEvent | None = None) -> None:
     """Run one job (in a subprocess unless ``AUTOCLIP_SERVER_INPROCESS=1``) and publish its terminal state."""
     from ..core import ai
 
-    ai.reset_run_breaker()  # the server is one process for many jobs; the breaker is per job, not forever
     try:
-        job.output_dir.mkdir(parents=True, exist_ok=True)
-        job.work_dir = job.output_dir / ".work" / job.input_path.stem
-        job.work_dir.mkdir(parents=True, exist_ok=True)
+        ai.reset_run_breaker()  # the server is one process for many jobs; the breaker is per job, not forever
+        job.work_dir = _prepare_job_dirs(job)
         _publish(job, "validating", "Validating configuration", 2.0)
         if cancel_event is not None and cancel_event.is_set():
             job.cancel_requested = True

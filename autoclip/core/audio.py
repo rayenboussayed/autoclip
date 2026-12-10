@@ -39,9 +39,9 @@ def piece_bounds(n: int, step: int, minimum: int) -> list[tuple[int, int]]:
     return list(pairwise(edges))
 
 
-def frame_db(x: F32, win: float = 0.02) -> NDArray[np.float64]:
-    """RMS level in dB per ``win`` seconds (always at least one frame)."""
-    n = int(AUDIO_SR * win)
+def frame_db(x: F32, win: float = 0.02, sr: int = AUDIO_SR) -> NDArray[np.float64]:
+    """RMS level in dB per ``win`` seconds at sample rate ``sr`` (always at least one frame)."""
+    n = int(sr * win)
     k = max(len(x) // n, 1)
     frame = x[: k * n].reshape(k, n) if len(x) >= k * n else np.resize(x, k * n).reshape(k, n)
     rms = np.sqrt(np.mean(frame**2, axis=1) + 1e-12)

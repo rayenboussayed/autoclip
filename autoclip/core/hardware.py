@@ -127,9 +127,10 @@ def encoding_ffmpeg() -> str:
 @functools.cache
 def works(encoder: Encoder) -> bool:
     """Can the ffmpeg MoviePy writes with encode a short test clip with this encoder and these arguments?"""
-    cmd = [encoding_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=5:d=0.4"]
-    cmd += ["-pix_fmt", "yuv420p", "-c:v", encoder.name]
-    try:  # same argument order as MoviePy's writer: preset first, then our parameters
+    try:  # resolving MoviePy's binary can itself fail; a broken probe must fall back to CPU, never crash startup
+        cmd = [encoding_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=5:d=0.4"]
+        cmd += ["-pix_fmt", "yuv420p", "-c:v", encoder.name]
+        # same argument order as MoviePy's writer: preset first, then our parameters
         return (
             subprocess.run(
                 [*cmd, "-preset", encoder.preset, *encoder.params, "-f", "null", "-"],
@@ -140,7 +141,8 @@ def works(encoder: Encoder) -> bool:
             ).returncode
             == 0
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except Exception:  # any probe failure (missing binary, timeout, import error) means "not proven"
+        log.debug("encoder probe failed for %s", encoder.name, exc_info=True)
         return False
 
 

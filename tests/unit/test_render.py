@@ -80,17 +80,17 @@ def test_encode_sets_the_audio_bitrate_and_mp4_only_flags(tmp_path: Path) -> Non
 
     hevc, h264 = Encoder("hevc_nvenc", True, "medium", ("-cq", "18")), cpu_encoder(VideoCfg(), "high")
     mp4 = Fake()
-    encode(cast(MoviePyClip, mp4), tmp_path / "hevc.mp4", 30, hevc, 2, VideoCfg(), "high")
+    encode(cast(MoviePyClip, mp4), tmp_path / "hevc.mp4", 30, hevc, 2, "high")
     assert mp4.kwargs["audio_bitrate"] == "192k"
     assert mp4.kwargs["ffmpeg_params"] == ["-pix_fmt", "yuv420p", "-cq", "18", "-tag:v", "hvc1", "-movflags", "+faststart"]
     assert mp4.kwargs["path"].endswith("hevc.part.mp4"), "the temporary file keeps the muxer extension"
     mkv = Fake()
-    encode(cast(MoviePyClip, mkv), tmp_path / "hevc.mkv", 30, hevc, 2, VideoCfg(), "high")
+    encode(cast(MoviePyClip, mkv), tmp_path / "hevc.mkv", 30, hevc, 2, "high")
     assert mkv.kwargs["ffmpeg_params"] == ["-pix_fmt", "yuv420p", "-cq", "18"]
     assert mkv.kwargs["path"].endswith("hevc.part.mkv")
     assert mkv.kwargs["audio_bitrate"] == "192k"
     plain = Fake()
-    encode(cast(MoviePyClip, plain), tmp_path / "h264.mp4", 30, h264, 2, VideoCfg(), "high")
+    encode(cast(MoviePyClip, plain), tmp_path / "h264.mp4", 30, h264, 2, "high")
     assert "hvc1" not in plain.kwargs["ffmpeg_params"] and plain.kwargs["ffmpeg_params"][-2:] == ["-movflags", "+faststart"]
     assert plain.kwargs["preset"] == "slow" and plain.kwargs["codec"] == "libx264"
 

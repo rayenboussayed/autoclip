@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -28,6 +29,23 @@ F32 = NDArray[np.float32]
 SR = 16000  # analysis sample rate (Hz)
 FRAME = 0.5  # seconds per energy frame
 AUDIO_SR = 44100  # sample rate of the clip audio that is processed and exported
+
+
+def stop_process(proc: subprocess.Popen[bytes]) -> None:
+    """Stop a child process during cancellation: terminate, wait briefly, then kill.
+
+    Callers then unlink/replace the child's output files, so the child must be reaped first —
+    on Windows a still-running ffmpeg keeps its handles (and its temp files) alive.
+    """
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):  # even a killed child that will not die must not mask the cancellation
+            proc.wait(timeout=1.0)
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> Path:

@@ -153,10 +153,14 @@ def _scan_fonts(text: str) -> Path | None:
     best: tuple[float, int, int, str] | None = None
     chosen: Path | None = None
     index = font_index()
+    # This is covers_text's acceptance test, hoisted: with mixed scripts every letter must be
+    # present (present == total), otherwise the 95% rule. Computing the script set once here
+    # avoids redoing it (and re-walking coverage) for every font in the index.
+    mixed = len(scripts_in(text)) > 1
     for name in sorted(index):
         path = index[name]
         present, total = _coverage(path, text)
-        if not total or not covers_text(path, text):
+        if not total or (present != total if mixed else present < 0.95 * total):
             continue
         key = (-present / total, 0 if name.startswith("noto") else 1, 0 if "bold" in name or name.endswith("bd.ttf") else 1, name)
         if best is None or key < best:

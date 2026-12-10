@@ -252,8 +252,6 @@ class ResourceMonitor:
 
     def adapt(self) -> None:
         """Nudge ``max_cpu_percent`` based on recent utilisation (throttled, mode-aware)."""
-        import time
-
         now = time.monotonic()
         if now - self._adapt_ts < 5.0:
             return

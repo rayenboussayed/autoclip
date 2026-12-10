@@ -52,6 +52,7 @@ class ClipRow(TypedDict):
     trimmed: float
     wall: float
     error: str | None
+    peak_rss: int
 
 
 SCHEMA = """
@@ -164,7 +165,7 @@ class Store:
     # -- transcript -----------------------------------------------------------------------------
     def put_segments(self, segments: list[Segment]) -> None:
         """Replace the stored transcript, precomputing each segment's sentence-boundary flag."""
-        rows, words = [], []
+        rows = []
         for idx, seg in enumerate(segments):
             gap = segments[idx + 1].start - seg.end if idx + 1 < len(segments) else None
             rows.append(
@@ -178,29 +179,37 @@ class Store:
                     int(is_boundary(seg.text, gap)),
                 )
             )
-            words += [
-                (
-                    w.start,
-                    w.end,
-                    w.source_start if w.source_start is not None else w.start,
-                    w.source_end if w.source_end is not None else w.end,
-                    w.text,
-                    int(w.pseudo),
-                )
-                for w in seg.words
-            ]
+
+        def word_rows() -> Iterator[tuple[float, float, float, float, str, int]]:
+            # Yielded lazily into executemany: a long transcript's words are never all materialised.
+            for seg in segments:
+                for w in seg.words:
+                    yield (
+                        w.start,
+                        w.end,
+                        w.source_start if w.source_start is not None else w.start,
+                        w.source_end if w.source_end is not None else w.end,
+                        w.text,
+                        int(w.pseudo),
+                    )
+
         with self.transaction():
             self.conn.execute("DELETE FROM segments")
             self.conn.execute("DELETE FROM words")
             self.conn.executemany(
                 "INSERT INTO segments(id, start, end, source_start, source_end, text, boundary) VALUES (?,?,?,?,?,?,?)", rows
             )
-            self.conn.executemany("INSERT INTO words(start, end, source_start, source_end, text, pseudo) VALUES (?,?,?,?,?,?)", words)
+            self.conn.executemany("INSERT INTO words(start, end, source_start, source_end, text, pseudo) VALUES (?,?,?,?,?,?)", word_rows())
 
     def light_segments(self) -> list[tuple[float, float, str, bool]]:
         """``(start, end, text, ends_sentence)`` of every segment - without the (large) word table."""
         rows = self.conn.execute("SELECT start, end, text, boundary FROM segments ORDER BY id")
         return [(r["start"], r["end"], r["text"], bool(r["boundary"])) for r in rows]
+
+    def has_transcript(self) -> bool:
+        """Whether any segments are stored (an EXISTS probe, not a full transcript load)."""
+        row = self.conn.execute("SELECT EXISTS(SELECT 1 FROM segments LIMIT 1)").fetchone()
+        return bool(row and row[0])
 
     def segment_text(self, i: int, j: int) -> str:
         """Joined text of segments ``i..j`` (inclusive).
@@ -360,11 +369,15 @@ class Cache:
 
     def __init__(self, store: Store, monitor: ResourceMonitor) -> None:
         self.store, self.monitor = store, monitor
+        self._closed = False
         self.mem = MemoryLRU(monitor.cache_budget())
         monitor.register_trim_hook(self.trim)
 
     def close(self) -> None:
-        """Detach from the monitor (call before closing the :class:`Store`)."""
+        """Detach from the monitor (call before closing the :class:`Store`); safe to call twice."""
+        if self._closed:
+            return
+        self._closed = True
         self.monitor.unregister_trim_hook(self.trim)
 
     def trim(self) -> None:

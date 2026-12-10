@@ -157,10 +157,13 @@ def test_cpu_fallback_log_names_the_selected_encoder(monkeypatch: pytest.MonkeyP
 
 
 def test_works_returns_false_when_probe_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The except (OSError, TimeoutExpired) branch of works()."""
+    """Any probe failure (run error or unresolvable MoviePy binary) means "not proven"."""
     from autoclip.core import hardware as hw
 
     enc = cpu_encoder(VideoCfg(), "medium")
     # force a GPU-style encoder by marking hardware True is not needed; works() handles any encoder.
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+    assert hw.works(enc) is False
+    hw.works.cache_clear()
+    monkeypatch.setattr(hw, "encoding_ffmpeg", lambda: (_ for _ in ()).throw(RuntimeError("no moviepy binary")))
     assert hw.works(enc) is False

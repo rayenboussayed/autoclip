@@ -203,38 +203,37 @@ def llm_rerank(top: list[Moment], cfg: Config, scene: str) -> dict[int, tuple[fl
     return out
 
 
-def generate_title(cfg: Config, text: str) -> str:
-    """A punchy title for ``text`` (empty when Ollama is unavailable, offline or errors)."""
+def _generate_text(cfg: Config, text: str, prompt_prefix: str, what: str, limit: int | None) -> str:
+    """One chat completion for ``text``: skip/model checks, the run breaker, and the warning on failure.
+
+    ``what`` names the artefact in the failure log ("title"/"caption"); ``limit`` truncates the
+    reply (titles are capped at 80 characters, captions are not).
+    """
     if cfg.skip.llm or not text:
         return ""
     model = llm_model(cfg.llm.base_url, cfg.llm.model)
     if model is None:
         return ""
-    prompt = "Write a punchy title (max 8 words) in the same language as the text. Return only the title.\n\n" + text[:500]
-    messages = _messages(cfg, prompt)
+    messages = _messages(cfg, prompt_prefix + text[:500])
     try:
-        return _chat(cfg.llm.base_url, model, messages)[:80]
+        reply = _chat(cfg.llm.base_url, model, messages)
+        return reply[:limit] if limit is not None else reply
     except Exception as e:
         _disable_for_this_run(e)
-        log.warning("AI title failed (%s: %s)", type(e).__name__, e)
+        log.warning("AI %s failed (%s: %s)", what, type(e).__name__, e)
         return ""
+
+
+def generate_title(cfg: Config, text: str) -> str:
+    """A punchy title for ``text`` (empty when Ollama is unavailable, offline or errors)."""
+    prefix = "Write a punchy title (max 8 words) in the same language as the text. Return only the title.\n\n"
+    return _generate_text(cfg, text, prefix, "title", 80)
 
 
 def generate_caption(cfg: Config, text: str) -> str:
     """A short social-media caption for ``text`` (empty when Ollama is unavailable, offline or errors)."""
-    if cfg.skip.llm or not text:
-        return ""
-    model = llm_model(cfg.llm.base_url, cfg.llm.model)
-    if model is None:
-        return ""
-    prompt = "Write a short social-media caption (max 2 sentences) for this clip transcript. Return only the caption.\n\n" + text[:500]
-    messages = _messages(cfg, prompt)
-    try:
-        return _chat(cfg.llm.base_url, model, messages)
-    except Exception as e:
-        _disable_for_this_run(e)
-        log.warning("AI caption failed (%s: %s)", type(e).__name__, e)
-        return ""
+    prefix = "Write a short social-media caption (max 2 sentences) for this clip transcript. Return only the caption.\n\n"
+    return _generate_text(cfg, text, prefix, "caption", None)
 
 
 class _RerankItem(BaseModel):

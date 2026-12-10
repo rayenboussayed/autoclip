@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 
 from .derive.constants import SCENE_ADAPTIVE_THRESHOLD, SCENE_MIN_CONTENT_VAL, SCENE_MIN_SCENE_LEN_SECONDS
-from .events import CancelToken
+from .events import Cancelled, CancelToken
 from .log import traced
 from .models import MediaInfo
 
@@ -43,6 +43,8 @@ def detect_scenes(src: Path, info: MediaInfo, cancel: CancelToken | None = None)
             cancel.check()
         cuts = [float(scene[0].seconds) for scene in manager.get_scene_list()[1:]]
         return sorted({round(c, 6) for c in cuts if 0.0 < c < info.duration})
+    except Cancelled:
+        raise  # cancellation is never swallowed as a detection failure (events contract)
     except Exception as exc:
         log.warning("scene detection failed (%s: %s); using acoustic boundaries only", type(exc).__name__, exc)
         return []

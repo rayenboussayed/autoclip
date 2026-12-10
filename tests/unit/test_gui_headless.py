@@ -724,9 +724,9 @@ def test_window_remaining_branches_headless(monkeypatch: Any, tmp_path: Any) -> 
     # system_theme win32/darwin/linux + fallback
     import platform as _platform
 
-    monkeypatch.setattr(_platform, "system", lambda: "win32")
+    monkeypatch.setattr(_platform, "system", lambda: "Windows")
     assert window_mod.system_theme() in ("vista", "winnative", "clam")
-    monkeypatch.setattr(_platform, "system", lambda: "darwin")
+    monkeypatch.setattr(_platform, "system", lambda: "Darwin")
     assert window_mod.system_theme() in ("aqua", "clam")
     monkeypatch.setattr(_platform, "system", lambda: "Linux")
     assert window_mod.system_theme() in ("clam", "adwaita")

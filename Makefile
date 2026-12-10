@@ -1,12 +1,13 @@
 PYTHON ?= python
 CONFIG ?= config.json
+ARGS ?=
 
 .PHONY: help install install-server upgrade-pillow setup-precommit \
 	init init-full run gui formats platforms download-only server \
 	build appimage snap \
 	lint format format-check mypy vulture deptry \
-	test test-no-cov test-focused test-config test-app test-network test-e2e test-ladder \
-	test-memory test-all \
+	test test-no-cov test-focused test-config test-app test-integration test-network test-e2e test-ladder \
+	test-memory test-all test-offline test-perf \
 	check
 
 install:
@@ -77,13 +78,16 @@ test-no-cov:
 	pytest --no-cov
 
 test-focused:
-	$(PYTHON) -m pytest --no-cov
+	$(PYTHON) -m pytest --no-cov $(ARGS)
 
 test-config:
 	$(PYTHON) -m pytest tests/unit/test_config.py --no-cov
 
 test-app:
 	$(PYTHON) -m pytest tests/unit/test_app.py tests/unit/test_session_direct.py --no-cov
+
+test-integration:
+	$(PYTHON) -m pytest tests/integration -m integration --no-cov
 
 test-network:
 	AUTOCLIP_NETWORK_TESTS=1 $(PYTHON) -m pytest -m "network and not e2e" --no-cov
@@ -101,3 +105,9 @@ check: mypy vulture deptry lint format-check test-all test-memory
 
 test-all:
 	AUTOCLIP_NETWORK_TESTS=1 AUTOCLIP_E2E_TESTS=1 AUTOCLIP_E2E_LEVEL=3 $(PYTHON) -m pytest
+
+# The hermetic gate: every offline check, no network, no ladder. `check` above remains the full gate.
+test-offline: mypy vulture deptry lint format-check test
+
+test-perf:
+	AUTOCLIP_PERF_TESTS=1 $(PYTHON) -m pytest tests/perf -m perf --no-cov -s

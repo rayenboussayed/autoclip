@@ -28,7 +28,7 @@ def _clip() -> ColorClip:
 def test_encode_writes_a_real_file_in_the_requested_container(tmp_path: Path, container: Literal["mp4", "mkv"]) -> None:
     video = VideoCfg()
     dst = tmp_path / f"clip.{container}"
-    encode(_clip(), dst, 10, cpu_encoder(video, "low"), 1, video, "low")
+    encode(_clip(), dst, 10, cpu_encoder(video, "low"), 1, "low")
     assert dst.is_file()
     assert not list(tmp_path.glob("*.part*")), "the temporary file must be renamed away"
     info = probe(dst)

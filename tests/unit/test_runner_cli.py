@@ -14,7 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -101,6 +101,72 @@ def test_render_job_failure_is_recorded_not_raised(media: Media, tmp_path: Path,
         assert render_job(broken) is False
     row = store.clips()[0]
     assert row["status"] == "failed" and row["error"] and "render failed" in caplog.text
+    store.close()
+
+
+def test_render_job_survives_an_unopenable_database(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never-raises includes the setup: a Store that cannot open fails the clip, not the batch."""
+
+    def _raise_store(*_args: object, **_kwargs: object) -> NoReturn:
+        raise OSError("database unavailable")
+
+    (job,), store, _ = make_jobs(media, tmp_path, n=1)
+    monkeypatch.setattr(runner, "Store", _raise_store)
+    assert render_job(job) is False
+    store.close()
+
+
+def test_render_job_survives_a_cache_that_cannot_open(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise_cache(*_args: object, **_kwargs: object) -> NoReturn:
+        raise RuntimeError("cache unavailable")
+
+    (job,), store, _ = make_jobs(media, tmp_path, n=1)
+    monkeypatch.setattr(runner, "Cache", _raise_cache)
+    assert render_job(job) is False
+    assert store.clips()[0]["status"] == "failed"  # the failure was still recorded
+    store.close()
+
+
+def test_render_job_survives_a_failure_that_cannot_be_recorded(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even recording the failure may fail (locked DB): the clip fails, the batch does not."""
+
+    def _raise_finish(self: Store, *args: Any, **kwargs: Any) -> NoReturn:
+        raise OSError("database locked")
+
+    (job,), store, _ = make_jobs(media, tmp_path, n=1)
+    monkeypatch.setattr(Store, "finish_clip", _raise_finish)
+    broken = replace(job, src=tmp_path / "missing.mp4")
+    assert render_job(broken) is False
+    store.close()
+
+
+def test_render_job_survives_a_bootstrap_failure(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even worker bootstrap (thread budget here) fails the clip, not the batch."""
+    (job,), store, _ = make_jobs(media, tmp_path, n=1)
+    monkeypatch.setattr(RESOURCES, "encoding_thread_budget", lambda: (_ for _ in ()).throw(RuntimeError("no budget")))
+    assert render_job(job) is False
+    assert store.clips()[0]["status"] == "pending"  # nothing was recorded against a database never opened
+    store.close()
+
+
+def test_render_job_survives_a_close_failure(media: Media, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A teardown close raising must not escape render_job or skip the other closes."""
+    from autoclip.core.store import Cache
+
+    (job,), store, _ = make_jobs(media, tmp_path, n=1)
+    monkeypatch.setattr(Cache, "close", lambda self: (_ for _ in ()).throw(RuntimeError("close boom")))
+    assert render_job(job) is True  # the render itself succeeded; only the cache close failed
+    assert store.clips()[0]["status"] == "done"
+    store.close()
+
+
+def test_cache_close_is_idempotent(tmp_path: Path) -> None:
+    from autoclip.core.store import Cache
+
+    store = Store(tmp_path / "cache.db", fresh=True)
+    cache = Cache(store, RESOURCES)
+    cache.close()
+    cache.close()  # second close must not raise (finally blocks call it unconditionally)
     store.close()
 
 

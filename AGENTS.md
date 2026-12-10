@@ -19,8 +19,8 @@ render (enhance audio, cut pauses/fillers, layout, burn captions, encode on GPU 
 * Runs on Linux, macOS and Windows, Python >= 3.11 (developed and verified on 3.12). No system ffmpeg required.
 * Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Tk) and `server` (the optional
   FastAPI/WebSocket service).
-* Version 4.0.7 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~12,000 lines of
-  package code across `core`/`cli`/`app`/`server`, ~14,400 lines of tests (100% statement + branch coverage).
+* Version 4.0.7 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~14,600 lines of
+  package code across `core`/`cli`/`app`/`server`, ~23,400 lines of tests (100% statement + branch coverage).
 
 ## 2. Commands
 
@@ -57,8 +57,9 @@ AUTOCLIP_MEMORY_TESTS=1 pytest tests/memory --no-cov   # memory-regression budge
 ```
 
 The `Makefile` is now the command catalogue: `make check`, `make test`, `make test-focused`,
-`make test-config`, `make test-app`, `make test-network`, `make test-e2e`, `make test-ladder`,
-`make test-memory`, `make test-all`, `make lint`, `make format`, `make format-check`, `make mypy`, `make vulture`,
+`make test-config`, `make test-app`, `make test-integration`, `make test-network`, `make test-e2e`, `make test-ladder`,
+`make test-memory`, `make test-all`, `make test-offline` (the hermetic offline gate:
+mypy/vulture/deptry/lint/format-check/test, no network), `make lint`, `make format`, `make format-check`, `make mypy`, `make vulture`,
 and `make deptry`. Use `PYTHON=...` and `CONFIG=...` overrides.
 
 **Definition of done** (these must pass before you finish; `make check` runs them as one
@@ -139,13 +140,20 @@ autoclip/
     captions.py     text sprites (balanced wrapping, word highlight), CaptionTrack, build_captions
     render.py       layout, OpenCV resize/blur, encode, render_clip
     runner.py       RenderJob execution: render_job (never raises), render_all (adaptive process pool)
+    ai.py           Ollama / Stable-Diffusion helpers behind one serialized lock, with a run breaker
+    batch.py        the per-run batch (download -> per-video pipeline) shared by CLI, app and server
+    events.py       Progress / CancelToken / Reporter: the one front-end contract (stage ranges, cancellation)
+    preview.py      one representative frame with the configured layout/captions (server /api/preview)
+    process.py      spawning the per-video pipeline as a child process (`python -m autoclip --events jsonl`)
   cli/            THE COMMAND LINE - python -m autoclip config.json
     __init__.py     argument parsing, main(), --init / --init-full, --gui, --formats / --platforms / --download-only
+    subcommands.py  the doctor/models/server/version subcommands
   app/            THE DESKTOP APP - python -m autoclip.app (Tk, native look)
     fields.py       the catalogue: every config option with what / why / when (the app is built from it)
     form.py         the form: one row per option, the control that fits its kind (incl. JSON), the scroll area
     session.py      the behaviour without widgets: read/write/validate the config, default_config_path, start/stop
     window.py       the window: tabs, details panel, log, Run / Stop / Save / Load / Reset, debug mode
+    console.py      hiding the console a frozen Windows GUI launch opened (never detaching from it)
   server/         THE OPTIONAL HTTP SERVICE - python -m autoclip.server (FastAPI + Jinja2/HTMX/DaisyUI)
     config.py       Settings from the environment (PORT, MAX_FILE_SIZE, AUTH_*, OUTPUT_DIR, CACHE_DIR, TTL)
     auth.py         HTTP Basic, enforced only when both AUTH_USERNAME and AUTH_PASSWORD are set
@@ -182,7 +190,9 @@ tools/            frozen_entry.py - the frozen build's entry point: freeze_suppo
                   make_icon.py     - draws the icon (assets/autoclip.png)
                   compare_stt.py   - development aid: STT models x enhancement backends on one scene
                   verify_output.py - development aid: checks a finished output directory
+.agents/skills/   vendored agent skills (skills-lock.json in the root tracks them; review tooling, not product code)
 docs/             stt-comparison.md - the measured comparison of transcription models and denoisers
+                  refactor-audit-4.0.7.md - the 4.0.7 whole-repo refactor backlog: implemented slices, dependency verdicts, deferred items
                  memory-regression.md - the memory suite: budgets, recalibration rules, known limits
                  UPGRADING-4.0.md - the 3.x -> 4.0 migration; UPGRADING-4.0.2.md - the 4.0.1 → 4.0.2 one (engine-derived quality/mode/LLM)
 AGENTS.md        this file (guidance for coding agents)
@@ -469,7 +479,8 @@ Four previously user-facing knobs are still internally derived (see `autoclip/co
 `captions.safe_top` / `captions.safe_bottom`. Do not reintroduce them in user-facing config. Download quality derives
 from the engine-derived output quality via `DOWNLOAD_QUALITY_BY_OUTPUT` (720/480/360 for high/medium/low).
 `formats.choose` prefers a direct HTTPS format over HLS/DASH at equal quality and fps (the segmented variants report
-inflated bitrates and throttle); `audio_language: null` follows `info["language"]` (the original track).
+inflated bitrates and throttle); the picked audio track always follows `info["language"]` (the original
+track - there is no explicit-language preference).
 
 * **Pydantic validates the file** (`pydantic.dataclasses.dataclass` + `ConfigDict(extra="forbid")`): an unknown key, a
   wrong type or an out-of-range value becomes a `ConfigError` (`parse()` wraps the `ValidationError`). Numeric fields use
@@ -514,14 +525,14 @@ The catalogue must stay complete (every file option, nothing else).
   beyond the grey of the help lines, no third-party GUI toolkit. The behaviour (config, process) stays in
   `app/session.py` so it can be tested without a display; `app/window.py` only draws and wires.
 * **Minimal and DRY:** no dead code, no unused parameters/types, no speculative options. Prefer deleting to adding.
-  Modules stay small and single-purpose (largest is ~360 lines). Prefer vectorised NumPy over Python loops for per-candidate work.
+  Modules stay small and single-purpose (largest today is `core/download/core.py` at ~880 lines - split along existing seams when touched). Prefer vectorised NumPy over Python loops for per-candidate work.
 * **Style:** ruff (rules E,F,I,B,UP,S,SIM,RUF,PL; bandit `S` enforced), line length 140, `ruff format`.
 * **Cross-platform rules:** `pathlib` everywhere; open text files with `encoding="utf-8"`; no `fork`, no POSIX-only
   APIs without a guard (`hasattr(os, "sched_getaffinity")`, cgroup reads tolerate missing files); no shell; fonts come from the
   per-OS folders in `fonts.font_dirs`; subprocess arguments are lists; ffmpeg comes from PATH or `imageio-ffmpeg`
   (`media.ffmpeg_exe`), probing uses PyAV (no `ffprobe` dependency).
 * **Security:** no `shell=True`, `eval`, `exec`, pickle or `yaml.load`; `np.load(..., allow_pickle=False)`; SQL is
-  parameterised (the one f-string query in `Store.clips` interpolates a constant fragment - keep it that way, `# noqa: S608`);
+  parameterised (the three f-string sites in `Store` interpolate only an int, table-name literals, or a constant fragment with `?` args - keep it that way, `# noqa: S608`);
   `llm.base_url` must be http(s); image decoding only for a background the user names.
 * **Dependencies:** adding one needs a strong reason (affects installs on three OSes). Pin a lower bound in
   `pyproject.toml` *and* `requirements.txt`; optional features must degrade gracefully when the package is absent.
@@ -741,7 +752,7 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
 30. **YouTube's HLS/DASH variants can throttle a range download to ~24 KB/s while looking healthy.** The old format
     choice (`625+251`) took eight minutes for six minutes of video; the direct HTTPS VP9 variant (`313+140`) downloads
     at normal speed. `formats._protocol_rank` therefore prefers a direct HTTP(S) format at equal quality and fps.
-    Related: `audio_language: null` must follow `info["language"]`, not the highest-bitrate track - otherwise a Malay
+    Related: the audio pick must follow `info["language"]`, not the highest-bitrate track - otherwise a Malay
     dub wins over the original English audio. A direct-HTTPS format is no guarantee either: an `313+140-18` stall
     (read timeouts through the tv-samsung/visionos SABR path) burned a whole video on Windows until the alternates
     fallback (`choose_candidates`, at most three tries) made it resilient. Note yt-dlp emits SABR format ids with a

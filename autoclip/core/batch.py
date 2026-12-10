@@ -45,7 +45,7 @@ def _db_peak_rss(root: Path) -> int:
         return 0
     for db in databases:
         try:
-            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True) as conn:  # as_uri escapes ?/# in paths
                 row = conn.execute("SELECT COALESCE(MAX(peak_rss), 0) FROM clips").fetchone()
                 if row and row[0]:
                     peak = max(peak, int(row[0]))

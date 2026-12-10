@@ -319,7 +319,8 @@ def process_video(
     """Run the pipeline for one video. Returns ``(clips_done, clips_failed)``.
 
     Clips go to ``<output_dir>/<short|long>/<video name>/``; the database and transcript cache live in
-    ``<output_dir>/.work/<video name>/`` (the database is recreated empty each time). ``name`` renames a
+    ``<output_dir>/.work/<video name>/`` (the database persists across runs for checkpoint resume;
+    ``cfg.fresh`` discards it). ``name`` renames a
     downloaded original (``<title> [<id>]``) without touching the file; ``subtitle`` is the SRT the
     downloader picked for it. ``report`` (and the underlying ``cancel`` token) provide shared progress
     events and cancellation; both are optional and default to no-op.
@@ -353,10 +354,7 @@ def process_video(
     work = root / ".work" / stem
     work.mkdir(parents=True, exist_ok=True)
     db_path = work / "autoclip.db"
-    if cfg.fresh:
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            Path(f"{db_path}{suffix}").unlink(missing_ok=True)
-    store = Store(db_path)
+    store = Store(db_path, fresh=cfg.fresh)  # the fresh unlink loop lives in Store, next to the schema
     cache = Cache(store, RESOURCES)
     run_key = _run_key(cfg, original_source, subtitle)
     saved_key, saved_stage = store.checkpoint()
@@ -396,7 +394,7 @@ def process_video(
         # A sidecar/cached transcript is still read under skip.stt (selection and titles may use it),
         # but a fresh STT pass only happens when wants_transcript allows it.
         load_transcript = needs_text(cfg) or wants_transcript(cfg)
-        if reached(saved_stage, "transcribed") and store.light_segments():
+        if reached(saved_stage, "transcribed") and store.has_transcript():
             have_text = True
             log.info("checkpoint: reusing the stored transcript")
         else:

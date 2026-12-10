@@ -6,9 +6,13 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from autoclip.core.hardware import pick_encoder
 from autoclip.core.pipeline import process_video
 from tests.support import Media, install_stub_whisper, make_cfg
+
+pytestmark = pytest.mark.integration
 
 
 def test_second_run_resumes_instead_of_rendering_again(media: Media, tmp_path: Path, monkeypatch: Any, caplog: Any) -> None:

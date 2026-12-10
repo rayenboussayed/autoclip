@@ -390,6 +390,9 @@ def test_whisper_failure_policy(
     info: MediaInfo,
 ) -> None:
     monkeypatch.setitem(sys.modules, "faster_whisper", None)  # import fails like a missing install
+    # The submodule too: a real faster_whisper.utils loaded by an earlier test would
+    # otherwise be found directly and reach the real model downloader.
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", None)
     with caplog.at_level(logging.WARNING, logger="autoclip"):
         video = bare_media(media, tmp_path, "bare.mp4")
         assert not get_transcript(video, make_cfg(media, tmp_path / "out", source=video), tmp_path, store, info, need_text=True)
@@ -955,6 +958,12 @@ def test_partial_load_discards_a_mismatched_header(tmp_path: Path) -> None:
     partial.write_text(
         json.dumps(other) + "\n" + json.dumps({"type": "chunk", "done": 1, "language": "en", "rows": []}) + "\n", encoding="utf-8"
     )
+    assert transcript._partial_load(partial, {"model": "tiny"}, 5) == ([], None, 0)
+
+
+def test_partial_load_discards_an_empty_torn_file(tmp_path: Path) -> None:
+    partial = tmp_path / "partial.jsonl"
+    partial.write_text("", encoding="utf-8")  # a crash between create and first write leaves no header
     assert transcript._partial_load(partial, {"model": "tiny"}, 5) == ([], None, 0)
 
 

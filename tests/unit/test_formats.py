@@ -100,15 +100,16 @@ def test_audio_picks_the_highest_bitrate() -> None:
     assert pick(formats).format_id == "v+a256"
 
 
-def test_audio_language_preference_and_fallback() -> None:
+def test_the_original_language_is_the_audio_preference() -> None:
     formats = [
         video("v", 1920, 1080),
         audio("en", abr=128, language="en-US"),
         audio("fr", abr=256, language="fr"),
     ]
-    assert pick(formats, audio_language="en").format_id == "v+en"
-    fallback = pick(formats, audio_language="de")
-    assert fallback.format_id == "v+fr" and "no audio track in language 'de'" in fallback.warnings[0]
+    original = choose(cast(YtInfo, {"formats": formats, "language": "en"}), DownloadPrefs(quality=1080))
+    assert original.format_id == "v+en"  # the original track wins over a higher-bitrate dub
+    unmatched = choose(cast(YtInfo, {"formats": formats, "language": "de"}), DownloadPrefs(quality=1080))
+    assert unmatched.format_id == "v+fr"  # no track in the original language: bitrate decides, silently
 
 
 def test_the_original_language_beats_a_higher_bitrate_dub() -> None:
@@ -120,8 +121,7 @@ def test_the_original_language_beats_a_higher_bitrate_dub() -> None:
     choice = choose(cast(YtInfo, {"formats": formats, "language": "en"}), DownloadPrefs(quality=1080))
     assert choice.format_id == "v+en"
     assert choice.warnings == ()
-    # An explicit request still wins over the original language.
-    assert choose(cast(YtInfo, {"formats": formats, "language": "en"}), DownloadPrefs(1080, "ms")).format_id == "v+ms"
+    # There is no explicit-language override: the original track always wins.
 
 
 def test_an_unknown_original_language_falls_back_without_a_warning() -> None:
@@ -164,8 +164,8 @@ def test_video_without_any_audio_is_reported() -> None:
 
 
 def test_audio_only_info_is_accepted() -> None:
-    choice = pick([audio("140", language="fr")], audio_language="en")
-    assert choice.format_id == "140" and "no audio track in language 'en'" in choice.warnings[0]
+    choice = pick([audio("140", language="fr")])
+    assert choice.format_id == "140"
     assert not choice.has_video  # the pipeline needs a video stream and must reject this download
 
 

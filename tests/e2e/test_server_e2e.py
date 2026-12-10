@@ -98,6 +98,39 @@ def _wait_until_ready(process: subprocess.Popen[str], base_url: str) -> None:
     raise AssertionError(f"the server did not answer on {base_url} within {STARTUP_TIMEOUT:.0f}s")
 
 
+def _stub_whisper_packages(stubs: Path, marker: Path) -> None:
+    """Write a faster-whisper stub package that records it was imported.
+
+    The live server runs as a real subprocess, so the in-process ``install_stub_whisper``
+    cannot reach it. Real ASR on the synthetic tone-burst fixture is environment-dependent
+    (in this container tiny/small return zero segments, which makes the ZIP assertions
+    meaningless), and ASR quality is not what this test proves — server wiring is. The stub
+    therefore returns a few fixed segments spread over the 40 s fixture, and ``PYTHONPATH``
+    puts it ahead of site-packages so no model is ever downloaded.
+    """
+    fw = stubs / "faster_whisper"
+    fw.mkdir(parents=True)
+    (fw / "__init__.py").write_text(
+        "from types import SimpleNamespace\n"
+        f"open({str(marker)!r}, 'w').write('stub')\n"
+        "def _segments():\n"
+        "    out = []\n"
+        "    for start in (1.0, 6.0, 16.0, 26.0, 36.0):\n"
+        "        out.append(SimpleNamespace(start=start, end=start + 2.0, text=' sentence',\n"
+        "            words=[SimpleNamespace(start=start, end=start + 1.0, word=' sentence')]))\n"
+        "    return out\n"
+        "class WhisperModel:\n"
+        "    def __init__(self, *a, **kw):\n"
+        "        pass\n"
+        "    def transcribe(self, audio, **options):\n"
+        "        info = SimpleNamespace(language='en', language_probability=0.99, duration=40.0)\n"
+        "        return iter(_segments()), info\n",
+        encoding="utf-8",
+    )
+    (fw / "utils.py").write_text("def download_model(*a, **kw):\n    return None\n", encoding="utf-8")
+    (stubs / "ctranslate2.py").write_text("def get_cuda_device_count():\n    return 0\n", encoding="utf-8")
+
+
 @dataclass(frozen=True)
 class LiveServer:
     """A server subprocess and the folders it writes."""
@@ -106,6 +139,7 @@ class LiveServer:
     output_dir: Path
     cache_dir: Path
     process: subprocess.Popen[str]
+    stub_marker: Path
 
     @property
     def base_url(self) -> str:
@@ -123,6 +157,9 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
     """Start the real server on a free port with isolated output/cache folders."""
     root = tmp_path_factory.mktemp("server")
     output_dir, cache_dir = root / "outputs", root / "cache"
+    stubs = root / "stubs"
+    stub_marker = root / "stub-was-used"
+    _stub_whisper_packages(stubs, stub_marker)
     port = _free_port()
     env = os.environ.copy()
     env.update(
@@ -136,9 +173,11 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
             "OTEL_EXPORTER_OTLP_ENDPOINT": "",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONUNBUFFERED": "1",
+            "AUTOCLIP_SKIP": "llm",  # keep the child away from any Ollama probe
         }
     )
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    # Stub packages first: the child imports the stub faster-whisper, never the real one.
+    env["PYTHONPATH"] = os.pathsep.join([str(stubs), str(ROOT), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     process = subprocess.Popen(
         [sys.executable, "-m", "autoclip.server"],
         cwd=root,
@@ -149,7 +188,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
         encoding="utf-8",
         errors="replace",
     )
-    server = LiveServer(port, output_dir, cache_dir, process)
+    server = LiveServer(port, output_dir, cache_dir, process, stub_marker)
     try:
         _wait_until_ready(process, server.base_url)
         yield server
@@ -218,6 +257,7 @@ def test_server_renders_an_uploaded_video(live_server: LiveServer, media: Media,
                 break
 
     final = _wait_for_completion(live_server.base_url, job_id)
+    assert live_server.stub_marker.exists(), "the server child never imported the whisper stub"
     assert final["state"] == "completed", final
     assert final["error"] is None, final
     assert final["percent"] == 100.0, final
