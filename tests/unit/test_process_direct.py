@@ -77,8 +77,10 @@ def test_pipeline_command_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     import autoclip.core.process as proc_mod
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    cmd = proc_mod.pipeline_command(Path("/tmp/c.json"))
-    assert cmd == [sys.executable, "/tmp/c.json"]
+    config = Path("/tmp/c.json")
+    cmd = proc_mod.pipeline_command(config)
+    # str(config), not a literal: the separator differs on Windows.
+    assert cmd == [sys.executable, str(config)]
 
 
 def test_start_pipeline_with_overrides() -> None:
