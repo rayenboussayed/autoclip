@@ -105,4 +105,7 @@ best", and that the behaviour does not follow the documented design.
 - Vectorising `text_candidates` beyond the cap fix: the realistic cost is milliseconds.
 - Per-kind resume, storing the cutmap fingerprint in the checkpoint, moving scene detection
   out of resumed runs.
+- Resolve the Whisper model lazily: `transcript_model()` is called before the transcript source
+  is known, so a run that will use a sidecar or cached subtitle can still die on the RAM guard
+  under memory pressure (seen in an opt-in e2e run).
 - Highlight-sprite redesign (base + overlay) and raw-window streaming.

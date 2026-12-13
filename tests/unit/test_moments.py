@@ -561,6 +561,27 @@ def test_unpunctuated_transcript_retries_with_relaxed_boundaries(
     assert "retrying with every segment end as a boundary" in caplog.text
 
 
+def test_sparse_boundaries_retry_when_fewer_candidates_than_clips(
+    media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One sentence-aligned window for two requested clips is not enough: retry relaxed."""
+    from autoclip.core.models import Segment
+
+    store, cache, info, db = pipeline
+    store.put_segments(
+        [
+            Segment(0.0, 3.0, "no punctuation", [], False),
+            Segment(3.0, 6.0, "Has punctuation.", [], False),
+            Segment(6.0, 9.0, "no punctuation", [], False),
+        ]
+    )
+    cfg = make_cfg(media, tmp_path, None, clips={"short": {"count": 2, "min_seconds": 3, "max_seconds": 5}})
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        picks = select_moments(media.video, info, store, cache, cfg, "short", db, True)
+    assert len(picks) >= 2
+    assert "retrying with every segment end as a boundary" in caplog.text
+
+
 def test_no_candidates_means_no_moments(media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     too_long: dict[str, Any] = {"clips": {"short": {"min_seconds": 39.5, "max_seconds": 40}}}
     with caplog.at_level(logging.WARNING, logger="autoclip"):

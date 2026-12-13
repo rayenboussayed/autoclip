@@ -89,8 +89,15 @@ def test_manifest_video_renders_short_and_long_clips(
     source = files[0]
     info = probe(source)
     assert info.duration >= 60, (info.duration, source.name)  # the whole video is downloaded now
-    # the engine-derived default targets a 720-pixel short side, so a high-resolution source is picked
-    assert max(info.width, info.height) >= 720, (info.width, info.height, source.name)
+    # The engine derives the download quality from this machine's resources at the moment it runs,
+    # so read its own logged decision (a second live reading here could sit on the other side of a
+    # threshold) and assert the source reaches it - unless the video does not offer it at all.
+    log_text = "\n".join(path.read_text(encoding="utf-8") for path in (download_dir / "out" / "logs").glob("autoclip_*.log"))
+    match = re.search(r"download_quality=(\d+)", log_text)
+    target = int(match.group(1)) if match else 720
+    sidecar = json.loads(next(source.parent.glob("*.info.json")).read_text(encoding="utf-8"))
+    best_available = max((max(f.get("width") or 0, f.get("height") or 0) for f in sidecar.get("formats") or []), default=target)
+    assert max(info.width, info.height) >= min(target, best_available), (info.width, info.height, target, best_available)
     subtitle = english_subtitle(source)
     cues = parse_srt(subtitle.read_text(encoding="utf-8-sig"))
     assert len(cues) > 20, len(cues)
@@ -106,9 +113,11 @@ def test_manifest_video_renders_short_and_long_clips(
     from autoclip.core.config import ClipsCfg  # noqa: PLC0415
 
     defaults = ClipsCfg()
-    expected = {"short": defaults.short.count, "long": defaults.long.count}
+    durations = {"short": defaults.short, "long": defaults.long}
+    # A kind cannot exceed what fits in the video: count clips of the minimum length plus the 1 s gap.
+    expected = {kind: min(k.count, max(1, int((info.duration + 1.0) // (k.min_seconds + 1.0)))) for kind, k in durations.items()}
     assert [len(rows) for rows in clips.values()] == [expected["short"], expected["long"]], clips
-    expected_total = expected["short"] + expected["long"] + defaults.raw.count  # raw is always exported
+    expected_total = sum(expected.values()) + defaults.raw.count  # raw is always exported
     for kind, rows in clips.items():
         assert rows, kind
         spans = sorted((float(row["start"]), float(row["end"])) for row in rows)

@@ -50,3 +50,8 @@ AI extra fixed (`dtype=` marked unverified offline).
 ## T-008: Final verification
 - [x] Full offline gate at 100% branch coverage for every changed module (GUI modules cannot run in this container: no Tk/Xvfb)
 - [x] Adversarial reviewer subagents on the diff, findings re-verified and fixed
+- [x] Dependency resolver dry-run (`pip install --dry-run -e ".[dev]"` -> EXIT=0)
+- [x] Legacy API confirmed via the Context7 MCP (`dtype=` is current, `torch_dtype` the deprecated alias)
+- [!] Opt-in ladder e2e for the 350 s manifest video: run 1 executed the real pipeline (3 clips, 0 failed) and exposed the sparse-boundary bug (fixed). Count and source-resolution expectations were corrected; later runs are blocked by this container's RAM guard (`<400MB usable` with a 7.4/8 GB cgroup mostly page cache) and by YouTube format availability (360p rendition). Needs a CI-class machine.
+- [!] Localhost server e2e: the real server/upload/WebSocket reaches a terminal state, but the job produces no output under the same RAM pressure, so the Whisper-stub marker is never written. Retried with `AUTOCLIP_SERVER_INPROCESS=1`; same environment cause.
+- [!] `browse` MCP: blocked on the user pairing their browser.
