@@ -707,9 +707,17 @@ def test_run_key_includes_the_lexicon_and_sidecars(tmp_path: Path) -> None:
     assert with_lexicon != _run_key(Config(), source)
     lexicon.write_text('{"funny": ["x"]}', encoding="utf-8")
     assert _run_key(Config(), source, None, tmp_path) != with_lexicon
+    import os
+
     before = _run_key(Config(), source)
-    source.with_suffix(".srt").write_text("cue", encoding="utf-8")
-    assert _run_key(Config(), source) != before  # a sidecar transcript is an input too
+    sidecar = source.with_suffix(".srt")
+    sidecar.write_text("cue", encoding="utf-8")
+    with_sidecar = _run_key(Config(), source)
+    assert with_sidecar != before  # a sidecar transcript is an input too
+    previous = sidecar.stat()
+    sidecar.write_text("CUE", encoding="utf-8")  # same size...
+    os.utime(sidecar, ns=(previous.st_atime_ns, previous.st_mtime_ns))  # ...and same mtime
+    assert _run_key(Config(), source) != with_sidecar  # ...but different content
 
 
 def test_an_interrupted_selection_does_not_duplicate_clip_rows(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -734,7 +742,9 @@ def test_an_interrupted_selection_does_not_duplicate_clip_rows(media: Any, tmp_p
     assert process_video(media.video, cfg, None, encoder) == (2, 0)
     db = out / ".work" / media.video.stem / "autoclip.db"
     store = Store(db)
-    store.conn.execute("UPDATE checkpoint SET v='transcribed' WHERE k='stage'")  # crashed after save_moment
+    # A crash during selection: pending rows exist but the "selected" checkpoint was never written.
+    store.conn.execute("UPDATE clips SET status='pending'")
+    store.conn.execute("UPDATE checkpoint SET v='transcribed' WHERE k='stage'")
     store.close()
     assert process_video(media.video, cfg, None, encoder) == (2, 0)  # two clips, not four
     store = Store(db)
@@ -747,13 +757,14 @@ def test_ranges_source_bounds_follow_the_kept_timeline(media: Any, tmp_path: Pat
     from autoclip.core.store import Store
 
     store = Store(tmp_path / "ranges.db")
-    cfg = make_cfg(media, tmp_path, None, clips={"short": {"ranges": ["00:00:02-00:00:12"], "count": 1}})
+    cfg = make_cfg(media, tmp_path, None, clips={"short": {"ranges": ["00:00:00-00:00:20"], "count": 1}})
     info = probe(media.video)
-    cut = CutMap.from_intervals(info.duration, [(10.0, info.duration)])
-    timeline = MeasuredTimeline.from_cutmap(cut)
+    cut = CutMap.from_intervals(info.duration, [(10.0, 20.0), (30.0, info.duration)])
+    timeline = MeasuredTimeline.from_cutmap(cut)  # real edges: 0, 10, 20
     (moment,) = ranges_moments(store, cfg.clips.short, info, cfg, False, cutmap=cut, timeline=timeline)
-    assert moment.start == 0.0 and moment.source_start == 10.0  # the kept source start, not the requested 2.0
-    assert moment.source_end == pytest.approx(timeline.to_source(moment.end))
+    assert (moment.start, moment.end) == (0.0, 10.0)
+    # The kept source start, not the requested 0.0; the end stays in the piece that ends at the joint.
+    assert (moment.source_start, moment.source_end) == (10.0, 20.0)
     store.close()
 
 

@@ -69,7 +69,7 @@ def parse_hms(text: str) -> float:
         ValueError: for a malformed time (empty/extra components, non-numeric parts).
     """
     parts = text.split(":")
-    if not 1 <= len(parts) <= 3 or not all(re.fullmatch(r"\d+(?:\.\d+)?", part) for part in parts):
+    if not 1 <= len(parts) <= 3 or not all(re.fullmatch(r"\d+(?:\.\d*)?|\.\d+", part) for part in parts):
         raise ValueError(f"invalid time {text!r}: expected [[HH:]MM:]SS[.ms]")
     seconds = 0.0
     for part in parts:

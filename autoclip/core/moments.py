@@ -137,6 +137,7 @@ def _ends(segs: Segs, i: int, kind: KindCfg, duration: float) -> Iterator[tuple[
     tail (a subtitle file may be longer than its video).
     """
     start = segs[i][0]
+    previous_end = -1.0
     for j in range(i, len(segs)):
         raw_end = segs[j][1]
         end = min(raw_end, duration)
@@ -144,10 +145,11 @@ def _ends(segs: Segs, i: int, kind: KindCfg, duration: float) -> Iterator[tuple[
         if length > kind.max_seconds:
             break
         if raw_end > duration:  # nothing after this segment can fit either: the clamped window is the last chance
-            if length >= kind.min_seconds and segs[j][3]:
+            if length >= kind.min_seconds and segs[j][3] and end > previous_end:
                 yield j, end
             break
-        if length >= kind.min_seconds and segs[j][3]:
+        if length >= kind.min_seconds and segs[j][3] and end > previous_end:
+            previous_end = end
             yield j, end
 
 
@@ -165,8 +167,15 @@ def _stratified_pairs(
     for position, (i, _n) in enumerate(counts):
         bucket = min(int(segs[i][0] / max(duration, 1e-9) * bucket_count), bucket_count - 1)
         buckets.setdefault(bucket, []).append(position)
+    weights = {b: sum(counts[p][1] for p in members) for b, members in buckets.items()}
     base, extra = divmod(cap, len(buckets))
     quota = {b: base + (1 if position < extra else 0) for position, b in enumerate(buckets)}
+    # A bucket with fewer pairs than its quota strands slots: hand them to buckets that still
+    # have room, most under-served first, until the cap is used (or every pair is kept).
+    while (left := cap - sum(min(quota[b], weights[b]) for b in buckets)) > 0:
+        order = sorted((b for b in buckets if weights[b] > quota[b]), key=lambda b: (quota[b] / weights[b], -weights[b], b))
+        for b in order[:left]:
+            quota[b] += 1
     selected: list[tuple[int, int, float, float]] = []
     for b, members in buckets.items():
         bucket_total = sum(counts[p][1] for p in members)
@@ -371,6 +380,8 @@ def _rerank(top: list[Moment], count: int, cfg: Config, scene: str) -> list[Mome
     """Blend the heuristic score with the LLM score; on any failure keep the heuristic order."""
     from . import ai
 
+    if not top:  # nothing to ask about: never report a missing LLM reply
+        return []
     try:
         ratings = llm_rerank(top, cfg, scene)
     except Exception as e:
@@ -409,7 +420,9 @@ def _snap_edge(cuts: Sequence[float], edge: float, radius: float, *, start: bool
     cut = cuts[index]
     if abs(cut - edge) > radius:
         return edge
-    return max(cut, bound) if start else min(cut, bound)
+    # The bound must never pull the edge inward: overlapping transcript segments can put the
+    # neighbouring sentence edge on the wrong side, and a start moving later cuts speech.
+    return min(edge, max(cut, bound)) if start else max(edge, min(cut, bound))
 
 
 def _overlaps(start: float, end: float, others: Sequence[tuple[float, float]]) -> bool:
@@ -527,6 +540,6 @@ def select_moments(
                 # Long clips carry a readable overlay; short clips keep a title only when the LLM wrote one.
                 m.title = m.title or make_title(m.text, frozenset(DEFAULT_FILLERS))
             m.source_start = timeline.to_source(m.start)
-            m.source_end = timeline.to_source(m.end)
+            m.source_end = timeline.to_source(m.end, at_end=True)
             moments.append(m)
     return moments

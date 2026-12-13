@@ -164,6 +164,9 @@ def test_make_chunks_short_screens_never_overlap_the_next() -> None:
     assert all(a.end <= b.start for a, b in zip(chunks, chunks[1:], strict=False))
     glued = make_chunks(words(("Hi there.", 0.0, 0.8), ("!!", 0.8, 0.9), ("Next", 0.9, 1.3)), CaptionsCfg())
     assert all(a.end <= b.start for a, b in zip(glued, glued[1:], strict=False))
+    # Duplicate word starts cannot be separated: the text is kept (overlapping) rather than dropped.
+    duplicate = make_chunks(words(("Hi.", 1.0, 1.2), ("Yo.", 1.0, 1.4)), CaptionsCfg())
+    assert [c.text for c in duplicate] == ["Hi.", "Yo."]
 
 
 def test_safe_top_keeps_an_extreme_band_on_screen() -> None:

@@ -320,6 +320,7 @@ def test_parse_hms_accepts_every_shape() -> None:
     assert parse_hms("30") == 30
     assert parse_hms("1:30") == 90
     assert parse_hms("01:02:03.5") == 3723.5
+    assert parse_hms(".5") == 0.5 and parse_hms("1:30.") == 90  # shapes the old float() accepted
     with pytest.raises(ValueError):
         parse_hms("nope")
 

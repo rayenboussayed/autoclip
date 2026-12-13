@@ -75,10 +75,10 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
             return
         text = current_joined
         end = max(current[-1].end, current[0].start + MIN_CHUNK_SECONDS)
-        if next_start is not None:
+        if next_start is not None and next_start > current[0].start:
             # The minimum on-screen time must never run into the next screen: the burn-in shows
             # the next sprite from its own start, so an overlapping cue would only desync the .srt.
-            end = max(current[0].start, min(end, next_start))
+            end = min(end, next_start)
         if chunks and not re.search(r"\w", text):  # punctuation only: glue onto the previous screen
             chunks[-1].text += text
             chunks[-1].end = max(chunks[-1].end, end)
@@ -547,9 +547,13 @@ def build_captions(
                 if (part := tl.map_range(w.start, max(nxt, w.start + 0.05))) and part[1] - part[0] >= 0.03:
                     add(part[0], part[1], text, k, chunk_font)
                     added += 1
-        if not added:
-            # No word highlight (unsupported script, no word times, or every sprite too short):
-            # show the whole screen so the burn-in never drops a cue the .srt keeps.
+            if added < len(chunk.words):
+                # Some words have no sprite (cut out or too short): fill their gaps with the whole
+                # screen. It starts before every word sprite, so the track keeps the word ones
+                # while they are active. Never drop a cue the .srt keeps.
+                add(span[0], span[1], text, None, chunk_font)
+        else:
+            # Unsupported script, no word times: one whole-screen sprite.
             add(span[0], span[1], text, None, chunk_font)
     if not sprites:
         return None, lines

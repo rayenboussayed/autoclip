@@ -8,8 +8,8 @@ release mentions the source tag/commit for traceability.
 
 ### Added
 
-- Time-stratified candidate sampling: above `TEXT_CANDIDATES_CAP` every part of the video keeps its share instead of the old halving, which left ~80% of a long video unscorable (2 h measured: 171 distinct starts, 995 of 1000 candidates in the last decile).
-- Completeness features (`weak_close`, `dangling_open`), a length preference for `best`, and a proximity-diversity term in the picker.
+- Time-stratified candidate sampling: above `TEXT_CANDIDATES_CAP` every part of the video keeps its share instead of the old halving, which left ~90% of a long video unscorable (2 h measured: 171 distinct starts, 995 of 1000 candidates in the last decile).
+- Robust scoring: z-scores are winsorised at ±3, completeness features (`weak_close`, `dangling_open`), a length preference for `best`, and a proximity-diversity term in the picker.
 - Audio-only selection blends a signed energy fallback when a scene has fewer than two available features, with a warning (previously `educational` picked the first window and `inspiring`/`controversial` were identical).
 - `LESSON.md` and `docs/selection-quality.md` (decision record).
 

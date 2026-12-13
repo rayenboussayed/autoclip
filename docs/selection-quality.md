@@ -54,7 +54,7 @@ best", and that the behaviour does not follow the documented design.
 
 ### D-002: heuristic titles only for long clips
 
-- The code titled every kind; AGENTS invariant 16, README and UPGRADING-4.0 document long-only.
+- The code titled every kind; AGENTS invariant 16 and the README said long-only.
 - Decision: long-only. Short clips keep a title only when the LLM wrote one.
 
 ### D-003: short and long stay independently selected

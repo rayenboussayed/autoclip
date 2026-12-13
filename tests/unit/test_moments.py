@@ -121,6 +121,26 @@ def test_text_candidates_clamp_the_tail_to_the_media_duration() -> None:
     assert len(found) == 1 and (found.start[0], found.end[0]) == (20.0, 40.0)
 
 
+def test_text_candidates_never_yield_the_same_clamped_span_twice() -> None:
+    """A segment ending exactly at the duration and the next one clamped to it are one window."""
+    kind = cfg().clips.long.__class__(min_seconds=5, max_seconds=30)
+    segs = [(0.0, 10.0, "a.", True), (10.0, 20.0, "b.", True), (20.0, 30.0, "c.", True)]
+    found = text_candidates(segs, kind, 20.0)
+    spans = [(int(i), round(float(end), 3)) for i, end in zip(found.i, found.end, strict=True)]
+    assert len(spans) == len(set(spans))
+    assert all(int(j) < 2 for j in found.j)  # segment "c." has no media time
+
+
+def test_the_cap_redistributes_a_sparse_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bucket with fewer pairs than its quota must not shrink the pool below the cap."""
+    monkeypatch.setattr(moments, "TEXT_CANDIDATES_CAP", 10)
+    segs = [(0.0, 5.0), (5.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 35.0), (35.0, 45.0)]
+    full = [(a, b, "Sentence.", True) for a, b in segs]
+    kind = cfg().clips.long.__class__(min_seconds=20, max_seconds=50)
+    found = text_candidates(full, kind, 45.0)
+    assert len(found) == 10  # the sparse last bucket's unused quota went to the dense one
+
+
 def test_audio_candidates() -> None:
     c = cfg()
     cands = audio_candidates(30, c.clips.short)
@@ -260,6 +280,9 @@ def test_snap_edge_only_moves_outward_within_the_bound() -> None:
     assert _snap_edge([15.0], 11.0, 2.0, start=False, bound=20.0) == 11.0
     assert _snap_edge([], 9.0, 2.0, start=True, bound=0.0) == 9.0
     assert _snap_edge([], 9.0, 2.0, start=False, bound=20.0) == 9.0
+    # overlapping segments can put the bound on the wrong side: never pull the edge inward
+    assert _snap_edge([8.0], 8.85, 2.0, start=True, bound=9.85) == 8.85
+    assert _snap_edge([15.0], 14.3, 2.0, start=False, bound=13.3) == 14.3
 
 
 def test_fits_checks_length_and_reserved_overlap() -> None:
@@ -401,6 +424,7 @@ def test_rerank_partial_ratings_never_invent_llm_scores(monkeypatch: pytest.Monk
 def test_rerank_without_ratings_keeps_the_heuristic_order(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     from autoclip.core import moments as mm
 
+    assert mm._rerank([], 3, cfg(), "funny") == []  # nothing to rank: no LLM, no warning
     top = [Moment(0, 10, "a", score=3.0), Moment(10, 20, "b", score=2.0)]
     monkeypatch.setattr(mm, "llm_rerank", lambda *a, **k: {})
     with caplog.at_level(logging.WARNING, logger="autoclip"):

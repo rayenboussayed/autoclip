@@ -110,3 +110,10 @@ def test_measured_timeline_identity_and_validation() -> None:
     assert clamped.to_real(-1.0) == 0.0 and clamped.to_real(99.0) == 5.0
     assert clamped.to_nominal(-1.0) == 0.0 and clamped.to_nominal(99.0) == 4.0
     assert clamped.to_source(-1.0) == 0.0 and clamped.to_source(99.0) == 4.0
+
+
+def test_measured_timeline_attributes_a_joint_to_the_previous_piece_for_ends() -> None:
+    """A time exactly on a piece joint belongs to the next piece, except when it is an exclusive end."""
+    timeline = MeasuredTimeline.from_durations(((0.0, 10.0), (20.0, 30.0)), (10.0, 10.0))
+    assert timeline.to_source(10.0) == pytest.approx(20.0)  # default: the joint opens the next piece
+    assert timeline.to_source(10.0, at_end=True) == pytest.approx(10.0)  # an end bound stays where the piece ended

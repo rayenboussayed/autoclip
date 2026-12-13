@@ -149,9 +149,14 @@ class MeasuredTimeline:
         """The real duration of the assembled file."""
         return self.real[-1]
 
-    def _piece(self, t: float, edges: tuple[float, ...]) -> int:
-        """Index of the piece containing ``t`` on ``edges``, clamped to the available pieces."""
-        return min(max(bisect_right(edges, t) - 1, 0), len(self.intervals) - 1)
+    def _piece(self, t: float, edges: tuple[float, ...], *, at_end: bool = False) -> int:
+        """Index of the piece containing ``t`` on ``edges``, clamped to the available pieces.
+
+        ``at_end`` attributes a time exactly on a piece joint to the piece that ends there, so
+        mapping an end bound does not jump over the removed span that follows it.
+        """
+        index = (bisect_left if at_end else bisect_right)(edges, t) - 1
+        return min(max(index, 0), len(self.intervals) - 1)
 
     def to_real(self, t: float) -> float:
         """Nominal optimized time -> real time in the assembled file."""
@@ -168,9 +173,9 @@ class MeasuredTimeline:
         local = min(max(t - self.real[i], 0.0), duration)
         return self.nominal[i] + local * (end - start) / duration
 
-    def to_source(self, t: float) -> float:
-        """Real time in the assembled file -> original source time."""
-        i = self._piece(t, self.real)
+    def to_source(self, t: float, *, at_end: bool = False) -> float:
+        """Real time in the assembled file -> original source time (``at_end`` for an exclusive end)."""
+        i = self._piece(t, self.real, at_end=at_end)
         start, end = self.intervals[i]
         duration = self.real[i + 1] - self.real[i]
         local = min(max(t - self.real[i], 0.0), duration)

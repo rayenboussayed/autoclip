@@ -126,7 +126,7 @@ def ranges_moments(
                 title=title,
                 caption=caption,
                 source_start=timeline.to_source(lo),
-                source_end=timeline.to_source(hi),
+                source_end=timeline.to_source(hi, at_end=True),
             )
         )
     return out
@@ -170,6 +170,14 @@ def _clip_filename(stem: str, scene: str, number: int, start: float) -> str:
     return f"{stem}_{scene}_{number:02d}_{int(start)}s.mp4"
 
 
+def _file_identity(path: Path) -> list[object]:
+    """Name and content hash of an optional input file (empty when it is absent or vanished mid-run)."""
+    try:
+        return [path.name, hashlib.sha256(path.read_bytes()).hexdigest()]
+    except OSError:
+        return []
+
+
 def _run_key(cfg: Config, source: Path, subtitle: Path | None = None, config_dir: Path | None = None) -> str:
     """Hash the source/subtitle identity and run settings; a change invalidates the checkpoint."""
     stat = source.stat()
@@ -179,12 +187,10 @@ def _run_key(cfg: Config, source: Path, subtitle: Path | None = None, config_dir
         identity += [subtitle.name, sub_stat.st_size, sub_stat.st_mtime_ns]
     # Inputs read outside the config object: editing the lexicon or swapping a sidecar
     # transcript must invalidate the stored moments, not only the next fresh run.
-    if config_dir is not None and (lexicon := config_dir / "lexicon.json").is_file():
-        identity += [lexicon.name, hashlib.sha256(lexicon.read_bytes()).hexdigest()]
+    if config_dir is not None:
+        identity += _file_identity(config_dir / "lexicon.json")
     for sidecar in (source.with_suffix(".json"), source.with_suffix(".srt")):
-        if sidecar.is_file():
-            side_stat = sidecar.stat()
-            identity += [sidecar.name, side_stat.st_size, side_stat.st_mtime_ns]
+        identity += _file_identity(sidecar)
     settings = {key: value for key, value in asdict(cfg).items() if key not in ("input", "output_dir", "fresh")}
     return hashlib.sha256(json.dumps({"source": identity, "settings": settings}, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -401,7 +407,8 @@ def process_video(
         db = prepared.energy_db
         if prepared.path != original_source:
             log.info("using the optimized source %s (%.2fs)", safe_path_text(prepared.path), prepared.info.duration)
-        store.set_checkpoint(run_key, "prepared")
+        if not reached(saved_stage, "prepared"):  # never regress a checkpoint: a crash after this point must not re-select
+            store.set_checkpoint(run_key, "prepared")
 
         # Scene boundaries are only needed for selecting kinds (short/long); "raw" renders the whole
         # source and never uses them. Keep detecting whenever a selecting kind is present.
@@ -438,7 +445,8 @@ def process_video(
             reporter("transcribe", 1.0, "transcript ready" if have_text else "transcription skipped - selecting on audio only")
         else:
             reporter("transcribe", 1.0, "no transcript needed")
-        store.set_checkpoint(run_key, "transcribed")
+        if not reached(saved_stage, "transcribed"):
+            store.set_checkpoint(run_key, "transcribed")
         _export_uncaptioned_raw(root, stem, src, store, write_subtitle=not cfg.skip.stt)
 
         jobs: list[RenderJob] = []

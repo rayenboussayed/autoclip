@@ -48,5 +48,5 @@ AI extra fixed (`dtype=` marked unverified offline).
 - [x] CHANGELOG Unreleased entry, LESSON.md, docs/selection-quality.md
 
 ## T-008: Final verification
-- [ ] Full offline gate at 100% branch coverage for every changed module (GUI modules cannot run in this container: no Tk/Xvfb)
-- [ ] Adversarial reviewer subagents on the diff, findings re-verified and fixed
+- [x] Full offline gate at 100% branch coverage for every changed module (GUI modules cannot run in this container: no Tk/Xvfb)
+- [x] Adversarial reviewer subagents on the diff, findings re-verified and fixed
