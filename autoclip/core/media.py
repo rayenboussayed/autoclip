@@ -128,7 +128,10 @@ def probe(path: Path) -> MediaInfo:
                 raise AutoclipError(f"'{path.name}' has no video stream")
             video = container.streams.video[0]
             duration = (container.duration or 0) / av.time_base
-            return MediaInfo(duration, bool(container.streams.audio), video.width, video.height, float(video.average_rate or 0))
+            # The stream-level width/height proxy is deprecated in av 19.1; the codec context is
+            # the documented source and exists on every av 19 release.
+            codec = video.codec_context
+            return MediaInfo(duration, bool(container.streams.audio), codec.width, codec.height, float(video.average_rate or 0))
     except av.error.FFmpegError as e:
         raise AutoclipError(f"cannot read '{path.name}': {e}") from e
 
