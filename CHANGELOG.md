@@ -4,7 +4,7 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
-## [Unreleased]
+## [4.0.9] — 2026-12-13 19:44:24 UTC (commit `52df3e0`)
 
 ### Added
 
