@@ -31,6 +31,9 @@ CLI_MANY_PARTS_WALL_SECONDS = 180.0  # advisory only
 # M9: enhance_audio on the 40 s fixture (3 s span chunks, noisereduce path)
 ENHANCE_AUDIO_PEAK_MB = 512.0  # measured ~322 MB in a fresh subprocess; advisory only, ~1.6x headroom
 
+# M10: selection over 2 h of transcript (candidates capped at 1000 + features + every scene's scoring)
+SELECTION_PEAK_MB = 200.0  # measured 64 MB in a fresh subprocess on 2026-12-13; floored at the 200 MB convention
+
 #: Minimum number of RSS samples every meter must record; guards against a silently broken poller passing vacuously.
 MIN_SAMPLES = 50
 

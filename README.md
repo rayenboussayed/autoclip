@@ -1,7 +1,7 @@
 # autoclip
 
 Cut long videos into the best **short** and **long** clips (TikTok / Reels / Shorts and YouTube-style highlights). Every completed non-split run also exports the silence-removed source into `raw/{video}/`: a captioned render (subject to `skip.*`) and an uncaptioned copy of the optimized source, whose `.srt` carries one cue per transcript segment when a transcript is available.
-Free, local, one command. Runs on **Linux, macOS and Windows** (Python 3.11+). No system ffmpeg needed.
+Free, local, one command. Runs on **Linux, macOS and Windows** (Python 3.12+). No system ffmpeg needed.
 
 ```bash
 pip install -r requirements.txt
@@ -150,9 +150,10 @@ See `docs/options-reference.md` for the generated reference of the nine keys.
 ```
 
 * `scenes` is `"all"`, one type, or a list. **Every scene type gets its own clips** (`count` is per scene type and per
-  kind), so `"all"` with the default counts means up to 10 short clips and 2 long clips per scene type. A moment picked
-  for one scene is never reused under another label; scenes pick in the order listed, so in a short video the later ones
-  may find fewer free moments than `count`.
+  kind), so `"all"` with the default counts (5 short, 2 long per scene type) can produce up to 50 short and 20 long
+  clips. Within a kind a moment picked for one scene is never reused under another label; short and long are selected
+  independently, so the same content may appear in both. Scenes pick in the order listed, so in a short video the later
+  ones may find fewer free moments than `count`.
 * Each kind has its own length range, count and `aspect` (`9:16`, `1:1`, `4:5`, `16:9`, `original`).
   If a video is too short for a kind (e.g. 2-minute video, long clips from 3 minutes) that kind is skipped with a warning.
 * **The length of a clip is `clip(minimum, maximum)`:** `min_seconds` is a hard floor (the pause removal gives cuts back
@@ -222,9 +223,12 @@ without the `ollama` package they are disabled and the clips keep their heuristi
 * Every Ollama call is made with a 180 s request timeout and an 8k context window (the server default can be as low
   as 4096, and an overflow silently truncates the prompt); the temperature is 0. Re-rank replies are constrained with
   a JSON schema and validated: scores are clamped to 0-10, titles are cut to 80 characters, ids outside the candidate
-  list are ignored; anything invalid falls back to the heuristic ranking.
+  list are ignored, duplicate ids keep the first and non-finite scores are dropped; an invalid reply falls back to the
+  heuristic ranking, and a partial one keeps the heuristic rank for the candidates the model did not rate (they never
+  get a made-up score).
 * With an LLM available, highlight moments get re-rank scores, generated titles and social captions; long clips get
-  heuristic titles otherwise. Captions are written as `<clip>.txt` sidecars.
+  heuristic titles otherwise (short clips stay title-less without a model). Captions are written as `<clip>.txt`
+  sidecars when non-empty.
 * Stable Diffusion thumbnails replace the frame JPEG only when `torch`/`diffusers` are installed (the weights download
   from Hugging Face on first use); otherwise the frame JPEG is kept.
 * `llm.system_prompt` (file) replaces the system message of every LLM call for your house style or rating rubric
@@ -364,9 +368,9 @@ Encoded segments are a little longer than their nominal spans (frame rounding an
 each one and publishes a monotone measured timeline; transcripts stay cached on the nominal clock and are translated once
 when they enter SQLite, keeping captions, clip windows and exported `.srt` files locked to the real video.
 
-After the optimized video exists, visible cuts are detected with PySceneDetect. A selected clip edge may move to a cut
-within 2 seconds when the length contract remains valid; the ordinary caption, timing and rendering paths otherwise
-stay unchanged. The default detector is `scenedetect-headless` with `AdaptiveDetector`, so the same behavior is
+After the optimized video exists, visible cuts are detected with PySceneDetect. A selected clip edge may move outward
+to a cut within 2 seconds (a start only earlier, an end only later, bounded by the neighbouring sentence) when the
+length contract remains valid; the ordinary caption, timing and rendering paths otherwise stay unchanged. The default detector is `scenedetect-headless` with `AdaptiveDetector`, so the same behavior is
 available on headless Linux runners.
 
 ## Clear speech for the transcriber (on by default)
@@ -466,7 +470,7 @@ x64 and arm64, and Windows on x64** - no Python installation needed on the machi
 To release, bump `version` in `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml` (they
 must match) and push to `main`: the workflow first runs the whole ci pipeline - ruff, format, mypy,
 vulture, deptry and pytest with the 100% branch-coverage gate on an Ubuntu/macOS/Windows x
-Python 3.11/3.12/3.13 matrix, plus the Linux memory-regression benchmarks - and the build (and
+Python 3.12/3.13 matrix, plus the Linux memory-regression benchmarks - and the build (and
 therefore the release) only starts when every one of those jobs passes on this commit; if any leg is
 red, no build runs and no release is created; if an installer smoke test fails, the release still does
 not publish. It then builds all five targets and creates the tag

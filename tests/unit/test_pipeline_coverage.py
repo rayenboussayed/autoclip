@@ -694,6 +694,69 @@ def test_run_key_includes_the_subtitle_identity(tmp_path: Path) -> None:
     assert _run_key(Config(), source, first) != _run_key(Config(), source)
 
 
+def test_run_key_includes_the_lexicon_and_sidecars(tmp_path: Path) -> None:
+    from autoclip.core.config import Config
+    from autoclip.core.pipeline import _run_key
+
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"video")
+    assert _run_key(Config(), source, None, tmp_path) == _run_key(Config(), source)  # no lexicon yet
+    lexicon = tmp_path / "lexicon.json"
+    lexicon.write_text("{}", encoding="utf-8")
+    with_lexicon = _run_key(Config(), source, None, tmp_path)
+    assert with_lexicon != _run_key(Config(), source)
+    lexicon.write_text('{"funny": ["x"]}', encoding="utf-8")
+    assert _run_key(Config(), source, None, tmp_path) != with_lexicon
+    before = _run_key(Config(), source)
+    source.with_suffix(".srt").write_text("cue", encoding="utf-8")
+    assert _run_key(Config(), source) != before  # a sidecar transcript is an input too
+
+
+def test_an_interrupted_selection_does_not_duplicate_clip_rows(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rows saved before the "selected" checkpoint are orphans: the next run must replace them, not add to them."""
+    from autoclip.core import pipeline as pm
+    from autoclip.core.hardware import cpu_encoder as ce
+    from autoclip.core.store import Store
+
+    install_stub_whisper(monkeypatch, media, {}, cuda=0)
+
+    def fake_render(jobs: list[Any], *a: Any, **k: Any) -> None:
+        for job in jobs:
+            job.dst.write_bytes(b"video")
+            worker = Store(job.db_path)
+            worker.finish_clip(job.clip_id, ok=True, file=job.dst.name)
+            worker.close()
+
+    monkeypatch.setattr(pm, "render_all", fake_render)
+    out = tmp_path / "orphans"
+    cfg = make_cfg(media, out, clips={"kinds": ["short"], "short": {"count": 1, "min_seconds": 5, "max_seconds": 10}})
+    encoder = ce(cfg.video, cfg.quality)
+    assert process_video(media.video, cfg, None, encoder) == (2, 0)
+    db = out / ".work" / media.video.stem / "autoclip.db"
+    store = Store(db)
+    store.conn.execute("UPDATE checkpoint SET v='transcribed' WHERE k='stage'")  # crashed after save_moment
+    store.close()
+    assert process_video(media.video, cfg, None, encoder) == (2, 0)  # two clips, not four
+    store = Store(db)
+    assert len(store.clips()) == 2
+    store.close()
+
+
+def test_ranges_source_bounds_follow_the_kept_timeline(media: Any, tmp_path: Path) -> None:
+    from autoclip.core.pipeline import ranges_moments
+    from autoclip.core.store import Store
+
+    store = Store(tmp_path / "ranges.db")
+    cfg = make_cfg(media, tmp_path, None, clips={"short": {"ranges": ["00:00:02-00:00:12"], "count": 1}})
+    info = probe(media.video)
+    cut = CutMap.from_intervals(info.duration, [(10.0, info.duration)])
+    timeline = MeasuredTimeline.from_cutmap(cut)
+    (moment,) = ranges_moments(store, cfg.clips.short, info, cfg, False, cutmap=cut, timeline=timeline)
+    assert moment.start == 0.0 and moment.source_start == 10.0  # the kept source start, not the requested 2.0
+    assert moment.source_end == pytest.approx(timeline.to_source(moment.end))
+    store.close()
+
+
 def test_no_transcript_needed_when_every_text_step_is_skipped(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from autoclip.core import pipeline as pm
     from autoclip.core.hardware import cpu_encoder as ce

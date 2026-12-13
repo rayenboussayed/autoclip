@@ -45,6 +45,8 @@ __all__ = [
     "LLM_TIMEOUT",
     "LLM_TOP_K",
     "OLLAMA_RAM_FRACTION",
+    "PICK_DIVERSITY",
+    "PICK_DIVERSITY_DECAY",
     "PLAYLIST_MAX_VIDEOS",
     "PROFILES",
     "QUALITY_PROFILES",
@@ -220,6 +222,12 @@ SCENE_MIN_SCENE_LEN_SECONDS = 0.6
 
 SCENE_SNAP_RADIUS_SECONDS = 2.0
 """How far a selected clip edge may move to land on a visible shot boundary."""
+
+PICK_DIVERSITY = 1.0
+"""How strongly a chosen window penalises nearby candidates (score units at zero distance)."""
+
+PICK_DIVERSITY_DECAY = 30.0
+"""Seconds over which the diversity penalty fades: adjacent picks describe the same stretch."""
 
 
 def audio_fade_seconds(duration: float) -> float:

@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, field
 from glob import glob
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import ConfigDict, Field, Strict, StringConstraints, TypeAdapter, ValidationError, model_validator
@@ -63,9 +63,16 @@ Url = Annotated[str, StringConstraints(pattern=r"(?i)^https?://\S+$")]
 
 
 def parse_hms(text: str) -> float:
-    """``[[HH:]MM:]SS[.ms]`` -> seconds."""
+    """``[[HH:]MM:]SS[.ms]`` -> seconds.
+
+    Raises:
+        ValueError: for a malformed time (empty/extra components, non-numeric parts).
+    """
+    parts = text.split(":")
+    if not 1 <= len(parts) <= 3 or not all(re.fullmatch(r"\d+(?:\.\d+)?", part) for part in parts):
+        raise ValueError(f"invalid time {text!r}: expected [[HH:]MM:]SS[.ms]")
     seconds = 0.0
-    for part in text.split(":"):
+    for part in parts:
         seconds = seconds * 60 + float(part)
     return seconds
 
@@ -98,6 +105,18 @@ class KindCfg(Section):
         """The length range has to make sense."""
         if self.min_seconds > self.max_seconds:
             raise ConfigError("min_seconds must be <= max_seconds")
+        return self
+
+    @model_validator(mode="after")
+    def _ranges_are_ordered(self) -> KindCfg:
+        """Every explicit range parses and goes forward: a malformed entry fails here, not mid-run."""
+        for span in self.ranges:
+            try:
+                lo, hi = (parse_hms(part) for part in span.split("-"))
+            except ValueError as e:
+                raise ConfigError(f"clips.ranges entry {span!r} is not a valid time range: {e}") from e
+            if hi <= lo:
+                raise ConfigError(f"clips.ranges entry {span!r} must end after it starts")
         return self
 
 
@@ -658,12 +677,11 @@ def _coerce_defaults(cls: type, data: JsonValue, prefix: str = "") -> JsonValue:
     return result
 
 
-T = TypeVar("T")
 #: Removed keys already warned about in the current ``parse`` call (each path warns once).
 _removed_seen: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("autoclip_removed_keys", default=None)
 
 
-def parse(cls: type[T], data: dict[str, JsonValue]) -> T:
+def parse[T](cls: type[T], data: dict[str, JsonValue]) -> T:
     """Validate ``data`` against the schema of the config dataclass ``cls``.
 
     Unknown keys, wrong types and out-of-range values would normally raise ``ConfigError``; this loader

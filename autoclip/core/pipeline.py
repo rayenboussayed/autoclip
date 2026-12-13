@@ -117,7 +117,18 @@ def ranges_moments(
                 caption = ai.generate_caption(cfg, text)
             except Exception as e:
                 log.warning("AI generation failed (%s: %s); keeping the heuristic title", type(e).__name__, e)
-        out.append(Moment(lo, hi, text, scene="custom", title=title, caption=caption, source_start=source_lo, source_end=source_hi))
+        out.append(
+            Moment(
+                lo,
+                hi,
+                text,
+                scene="custom",
+                title=title,
+                caption=caption,
+                source_start=timeline.to_source(lo),
+                source_end=timeline.to_source(hi),
+            )
+        )
     return out
 
 
@@ -159,13 +170,21 @@ def _clip_filename(stem: str, scene: str, number: int, start: float) -> str:
     return f"{stem}_{scene}_{number:02d}_{int(start)}s.mp4"
 
 
-def _run_key(cfg: Config, source: Path, subtitle: Path | None = None) -> str:
+def _run_key(cfg: Config, source: Path, subtitle: Path | None = None, config_dir: Path | None = None) -> str:
     """Hash the source/subtitle identity and run settings; a change invalidates the checkpoint."""
     stat = source.stat()
     identity: list[object] = [source.name, stat.st_size, stat.st_mtime_ns]
     if subtitle is not None:
         sub_stat = subtitle.stat()
         identity += [subtitle.name, sub_stat.st_size, sub_stat.st_mtime_ns]
+    # Inputs read outside the config object: editing the lexicon or swapping a sidecar
+    # transcript must invalidate the stored moments, not only the next fresh run.
+    if config_dir is not None and (lexicon := config_dir / "lexicon.json").is_file():
+        identity += [lexicon.name, hashlib.sha256(lexicon.read_bytes()).hexdigest()]
+    for sidecar in (source.with_suffix(".json"), source.with_suffix(".srt")):
+        if sidecar.is_file():
+            side_stat = sidecar.stat()
+            identity += [sidecar.name, side_stat.st_size, side_stat.st_mtime_ns]
     settings = {key: value for key, value in asdict(cfg).items() if key not in ("input", "output_dir", "fresh")}
     return hashlib.sha256(json.dumps({"source": identity, "settings": settings}, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -356,7 +375,7 @@ def process_video(
     db_path = work / "autoclip.db"
     store = Store(db_path, fresh=cfg.fresh)  # the fresh unlink loop lives in Store, next to the schema
     cache = Cache(store, RESOURCES)
-    run_key = _run_key(cfg, original_source, subtitle)
+    run_key = _run_key(cfg, original_source, subtitle, config_dir)
     saved_key, saved_stage = store.checkpoint()
     if saved_key != run_key:
         store.reset_pipeline()
@@ -429,6 +448,8 @@ def process_video(
         resume_selected = reached(saved_stage, "selected")
         stored_rows = store.clips() if resume_selected else []
         resume_sel = resume_selection(saved_stage, stored_rows)
+        if not resume_sel:
+            store.clear_clips()  # rows below the "selected" stage are orphans of an interrupted selection
         if resume_sel:
             log.info("checkpoint: reusing %d planned clips", len(stored_rows))
         # "raw" is always rendered (the full silence-removed source) in addition to the user's kinds;
@@ -551,7 +572,7 @@ def process_video(
     for clip_kind in dict.fromkeys(r["kind"] for r in rows):
         log.info("output folder: %s", safe_path_text(root / clip_kind / stem))
         for r in rows:
-            if r["kind"] != clip_kind:
+            if r["kind"] != clip_kind or r["status"] != "done":
                 continue
             sidecar_stem = r["file"].rpartition(".")[0]
             if r["caption"]:

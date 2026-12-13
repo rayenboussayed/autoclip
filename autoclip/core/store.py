@@ -153,6 +153,11 @@ class Store:
             for table in ("segments", "words", "clips", "checkpoint"):
                 self.conn.execute(f"DELETE FROM {table}")  # noqa: S608  # the names are literals above
 
+    def clear_clips(self) -> None:
+        """Drop every clip row (orphans of an interrupted selection would otherwise be selected again)."""
+        with self.transaction():
+            self.conn.execute("DELETE FROM clips")
+
     def requeue_clip(self, clip_id: int) -> None:
         """Make an unfinished clip row eligible for rendering again (never touch a finished row)."""
         with self.transaction():
@@ -318,14 +323,20 @@ class Store:
             self.conn.executemany("DELETE FROM kv WHERE k=?", doomed)
 
 
+#: Sentence-final punctuation (Latin, CJK, Arabic, Devanagari).
+SENTENCE_ENDERS = (".", "?", "!", "\u2026", "\u3002", "\uff01", "\uff1f", "\u061f", "\u0964", "\u0965")
+#: Closing marks that may follow the final punctuation ("Done.", "Done.)", "Done.]").
+_CLOSERS = " \"'\u201d\u2019)]\u00bb\u300d\u300f}\u3011\u3009\u300b\uff09"
+
+
+def ends_sentence(text: str) -> bool:
+    """Whether ``text`` ends a sentence (terminal punctuation, ignoring closing quotes/brackets)."""
+    return text.strip().rstrip(_CLOSERS).endswith(SENTENCE_ENDERS)
+
+
 def is_boundary(text: str, gap_to_next: float | None) -> bool:
     """Does a segment end a sentence? (terminal punctuation, a pause >= 0.6 s, or the last segment)."""
-    ender = (
-        text.strip()
-        .rstrip(" \"'\u201d\u2019)\u00bb\u300d\u300f")
-        .endswith((".", "?", "!", "\u2026", "\u3002", "\uff01", "\uff1f", "\u061f", "\u0964", "\u0965"))
-    )
-    return ender or gap_to_next is None or gap_to_next >= 0.6
+    return ends_sentence(text) or gap_to_next is None or gap_to_next >= 0.6
 
 
 class MemoryLRU:

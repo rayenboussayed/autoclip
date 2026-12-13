@@ -158,6 +158,24 @@ def test_make_chunks_split_on_length_pause_punctuation_and_glue() -> None:
     assert make_chunks([], CaptionsCfg()) == []
 
 
+def test_make_chunks_short_screens_never_overlap_the_next() -> None:
+    """The 0.8 s minimum must not run into the next screen: the burn-in truncates there anyway."""
+    chunks = make_chunks(words(("Hi.", 0.0, 0.3), ("Yo.", 0.3, 0.6), ("Go.", 0.6, 0.9)), CaptionsCfg())
+    assert all(a.end <= b.start for a, b in zip(chunks, chunks[1:], strict=False))
+    glued = make_chunks(words(("Hi there.", 0.0, 0.8), ("!!", 0.8, 0.9), ("Next", 0.9, 1.3)), CaptionsCfg())
+    assert all(a.end <= b.start for a, b in zip(glued, glued[1:], strict=False))
+
+
+def test_safe_top_keeps_an_extreme_band_on_screen() -> None:
+    top = safe_top(0.5, 100, 50, CaptionsCfg(), 95)
+    assert top + 95 <= 100  # the safe margin yields rather than pushing the band off the frame
+
+
+def test_without_fillers_never_shrinks_a_word() -> None:
+    out = without_fillers([Word(0, 1, "a"), Word(0.8, 1.2, "um"), Word(0.9, 2, "b")], {"um"})
+    assert out[0].end == 1  # an overlapping next word must not move the previous end backwards
+
+
 def test_can_highlight() -> None:
     assert can_highlight("two words") and can_highlight("\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440")
     assert (
@@ -357,6 +375,14 @@ def test_caption_cues_match_build_captions_without_rendering(cache: Cache, real_
 
 def test_chunk_dataclass_defaults() -> None:
     assert Chunk(0, 1, "x").words == []
+
+
+def test_build_captions_falls_back_when_every_word_sprite_is_too_short(cache: Cache, real_font: Path) -> None:
+    """A kept cue must stay on screen even when every per-word highlight sprite is under 30 ms."""
+    ws = words(("alpha", 0.0, 0.5), ("beta", 1.0, 1.5))
+    # Each word survives as a 20 ms sliver while a 0.5 s kept gap between them keeps the cue alive.
+    clip, lines = build_captions(ws, Timeline([(0.0, 0.02), (0.5, 1.0), (1.0, 1.02)]), config(), cache, (360, 640), 0.54)
+    assert clip is not None and len(lines) == 1  # one whole-screen sprite instead of no burn-in at all
 
 
 def test_plain_text_with_outline_and_skipped_highlight_sprites(cache: Cache, real_font: Path) -> None:

@@ -69,11 +69,16 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
     # Incremental join cache: avoid recomputing join_tokens over the whole current list on every word.
     current_joined: str = ""
 
-    def flush() -> None:
+    def flush(next_start: float | None = None) -> None:
         nonlocal current_joined
         if not current:
             return
-        text, end = current_joined, max(current[-1].end, current[0].start + MIN_CHUNK_SECONDS)
+        text = current_joined
+        end = max(current[-1].end, current[0].start + MIN_CHUNK_SECONDS)
+        if next_start is not None:
+            # The minimum on-screen time must never run into the next screen: the burn-in shows
+            # the next sprite from its own start, so an overlapping cue would only desync the .srt.
+            end = max(current[0].start, min(end, next_start))
         if chunks and not re.search(r"\w", text):  # punctuation only: glue onto the previous screen
             chunks[-1].text += text
             chunks[-1].end = max(chunks[-1].end, end)
@@ -82,13 +87,13 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
         current.clear()
         current_joined = ""
 
-    for w in words:
+    for index, w in enumerate(words):
         if current:
             # Extending the cached join by one token is the same string as re-joining the whole
             # chunk (join_tokens is a left fold), computed once instead of twice per word.
             candidate_joined = _join_one(current_joined, w.text)
             if len(candidate_joined) > char_limit or w.end - current[0].start > CAPTION_MAX_SECONDS or w.start - current[-1].end > 0.8:
-                flush()
+                flush(w.start)
                 current_joined = w.text
             else:
                 current_joined = candidate_joined
@@ -96,7 +101,7 @@ def make_chunks(words: Sequence[Word], cfg: CaptionsCfg, width: int = 1080) -> l
             current_joined = w.text
         current.append(w)
         if w.text.endswith(ENDERS) or (re.search(r"[,;\uff0c\u3001\u060c]$", w.text) and len(current_joined) > 0.6 * char_limit):
-            flush()
+            flush(words[index + 1].start if index + 1 < len(words) else None)
     flush()
     for a, b in pairwise(chunks):
         a.end = max(a.end, b.start)  # keep the screen until the next one appears: no flicker between cues
@@ -426,11 +431,14 @@ class CaptionTrack:
 
 
 def safe_top(centre: float, H: int, W: int, cfg: CaptionsCfg, band_h: int) -> int:
-    """Top pixel of a ``band_h`` band centred at ``centre`` (fraction of H), kept inside the app-UI safe zone."""
+    """Top pixel of a ``band_h`` band centred at ``centre`` (fraction of H), kept inside the app-UI safe zone.
+
+    A band too tall for the safe zone yields on the safe margin rather than being placed off-screen.
+    """
     vertical = H > 1.2 * W
     low = (CAPTION_SAFE_TOP if vertical else 0.03) * H
     high = (1 - (CAPTION_SAFE_BOTTOM if vertical else 0.03)) * H - band_h
-    return int(min(max(centre * H - band_h / 2, low), max(low, high)))
+    return int(min(max(centre * H - band_h / 2, low), max(low, high), max(0, H - band_h)))
 
 
 def sprite_key(*parts: object) -> str:
@@ -446,7 +454,7 @@ def without_fillers(words: Sequence[Word], fillers: set[str]) -> list[Word]:
         if not w.pseudo and is_filler(w.text, fillers):
             skipped = True
             continue
-        if skipped and out and w.start - out[-1].end < 1.0:
+        if skipped and out and 0 <= w.start - out[-1].end < 1.0:
             out[-1] = Word(out[-1].start, w.start, out[-1].text, out[-1].pseudo)
         skipped = False
         out.append(w)
@@ -530,12 +538,18 @@ def build_captions(
     for chunk, span, text in _timed_screens(chunks, tl, cfg):
         chunk_font = font if font is not None and covers_letters(font, text) else find_font(text)
         lines.append(Span(round(span[0], 2), round(span[1], 2), text))
+        added = 0
         if can_highlight(text) and len(text.split()) == len(chunk.words) and not any(w.pseudo for w in chunk.words):
             for k, w in enumerate(chunk.words):
+                if tl.map_range(w.start, w.end) is None:
+                    continue  # the word itself was cut out: a sprite now would highlight it over the next one
                 nxt = chunk.words[k + 1].start if k + 1 < len(chunk.words) else chunk.end
                 if (part := tl.map_range(w.start, max(nxt, w.start + 0.05))) and part[1] - part[0] >= 0.03:
                     add(part[0], part[1], text, k, chunk_font)
-        else:
+                    added += 1
+        if not added:
+            # No word highlight (unsupported script, no word times, or every sprite too short):
+            # show the whole screen so the burn-in never drops a cue the .srt keeps.
             add(span[0], span[1], text, None, chunk_font)
     if not sprites:
         return None, lines

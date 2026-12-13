@@ -171,16 +171,22 @@ def llm_rerank(top: list[Moment], cfg: Config, scene: str) -> dict[int, tuple[fl
     """Ask Ollama for a 0-10 fit score and a title for each candidate."""
     from .styles import STYLE_HELP
 
-    if cfg.skip.llm:
+    if cfg.skip.llm or not top:
         return {}
     lc = cfg.llm
     model = llm_model(lc.base_url, lc.model)
     if model is None:
         return {}
-    items = "\n".join(f"[{k}] ({m.end - m.start:.0f}s) {m.text[:700]}" for k, m in enumerate(top))
+
+    def item(k: int, m: Moment) -> str:
+        text = m.text[:700] + ("\u2026" if len(m.text) > 700 else "")
+        return f"[{k}] @{m.start:.0f}s ({m.end - m.start:.0f}s) {text}"
+
+    items = "\n".join(item(k, m) for k, m in enumerate(top))
     prompt = (
-        f"You pick moments from a long video for short-form clips. Target scene type -> {scene}: {STYLE_HELP[scene]}.\n"
-        "Rate each candidate 0-10 for how well it fits AND stands alone (clear hook, complete thought). "
+        f"You pick moments from a long video for short-form clips. Target scene type -> {scene}: {STYLE_HELP.get(scene, scene)}.\n"
+        "Rate each candidate 0-10 for how well it fits AND stands alone (clear hook, complete thought): "
+        "0 = unrelated or unusable, 5 = on topic but incomplete, 10 = a perfect standalone moment for that scene. "
         "Also write a punchy title (max 8 words) in the SAME language as the candidate text.\n"
         'Return ONLY JSON: {"scores":[{"id":0,"score":7,"title":"..."}]}\n\n'
         f"Candidates:\n{items}"
@@ -197,9 +203,16 @@ def llm_rerank(top: list[Moment], cfg: Config, scene: str) -> dict[int, tuple[fl
         _disable_for_this_run(e)
         raise
     out: dict[int, tuple[float, str]] = {}
-    for item in parsed.scores:
-        if 0 <= item.id < len(top):  # an id outside the candidate list is ignored
-            out[item.id] = (max(0.0, min(10.0, item.score)), item.title[:80])
+    for entry in parsed.scores:
+        if not 0 <= entry.id < len(top):
+            continue  # an id outside the candidate list is ignored
+        if entry.id in out:
+            log.debug("duplicate re-rank id %d ignored (first wins)", entry.id)
+            continue
+        if not math.isfinite(entry.score):
+            log.warning("re-rank score for id %d is not finite; ignoring it", entry.id)
+            continue
+        out[entry.id] = (max(0.0, min(10.0, entry.score)), entry.title[:80])
     return out
 
 
@@ -290,7 +303,7 @@ def _sd_generate(source_frame: Path, out_path: Path, prompt: str, device: str) -
                 dtype = torch.float16 if device in ("cuda", "mps") else torch.float32
                 pipe = StableDiffusionImg2ImgPipeline.from_pretrained(
                     "CompVis/stable-diffusion-v1-4",
-                    torch_dtype=dtype,
+                    dtype=dtype,
                     revision="133a221b8aa7292a167afc5127cb63fb5005638b",
                 )
                 pipe = pipe.to(device)

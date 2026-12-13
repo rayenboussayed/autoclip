@@ -324,6 +324,19 @@ def test_parse_hms_accepts_every_shape() -> None:
         parse_hms("nope")
 
 
+@pytest.mark.parametrize("value", ["1:2:3:4", "1::2", "", "1:2:", "a:2"])
+def test_parse_hms_rejects_malformed_shapes(value: str) -> None:
+    with pytest.raises(ValueError):
+        parse_hms(value)
+
+
+def test_ranges_are_validated_at_load() -> None:
+    with pytest.raises(ConfigError):
+        FileConfig(clips={"ranges": ["00:00:05-00:00:02"]}).to_config()  # type: ignore[arg-type]
+    with pytest.raises(ConfigError):
+        FileConfig(clips={"ranges": ["1:2:3:4-1:2:3:5"]}).to_config()  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("value", ["https://youtu.be/dQw4w9WgXcQ", "HTTP://example.com/a?b=1", "http://localhost:8000/v"])
 def test_is_url_accepts_http_and_https(value: str) -> None:
     assert is_url(value)

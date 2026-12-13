@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import importlib.util
 import logging
 import os
@@ -163,20 +164,28 @@ def compute_keep(
 
 
 class Timeline:
-    """Maps source-window time to trimmed-clip time for a list of kept ranges."""
+    """Maps source-window time to trimmed-clip time for a sorted list of kept ranges."""
 
     def __init__(self, keep: Keep) -> None:
         self.keep = keep
+        self.starts = [a for a, _b in keep]
         self.offsets = np.concatenate([[0.0], np.cumsum([b - a for a, b in keep])])
         self.total = float(self.offsets[-1])
 
     def map_range(self, s: float, e: float) -> tuple[float, float] | None:
-        """``[s, e]`` on the trimmed timeline, or ``None`` if it lies entirely in removed parts."""
-        hits = [
-            (max(s, a) - a + o, min(e, b) - a + o)
-            for (a, b), o in zip(self.keep, self.offsets, strict=False)
-            if min(e, b) - max(s, a) > 0.02
-        ]
+        """``[s, e]`` on the trimmed timeline, or ``None`` if it lies entirely in removed parts.
+
+        The kept ranges are sorted and disjoint, so binary search finds the first one that can
+        overlap: rescanning every range per word made captions quadratic on long clips.
+        """
+        hits: list[tuple[float, float]] = []
+        for index in range(max(bisect.bisect_right(self.starts, s) - 1, 0), len(self.keep)):
+            a, b = self.keep[index]
+            if a >= e:  # nothing later can overlap either
+                break
+            if min(e, b) - max(s, a) > 0.02:
+                offset = self.offsets[index]
+                hits.append((max(s, a) - a + offset, min(e, b) - a + offset))
         return (hits[0][0], hits[-1][1]) if hits else None
 
 

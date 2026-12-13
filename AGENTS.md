@@ -16,7 +16,7 @@ render (enhance audio, cut pauses/fillers, layout, burn captions, encode on GPU 
 * Free, local, no service dependencies (downloading is off unless `input` holds an http(s) URL; the other network uses
   are the local Ollama, and three one-time downloads: the Whisper model, the sherpa ONNX enhancer and Stable-Diffusion
   weights, all SHA-256-verifiable and automatic).
-* Runs on Linux, macOS and Windows, Python >= 3.11 (developed and verified on 3.12). No system ffmpeg required.
+* Runs on Linux, macOS and Windows, Python >= 3.12. No system ffmpeg required.
 * Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Tk) and `server` (the optional
   FastAPI/WebSocket service).
 * Version 4.0.7 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~14,600 lines of
@@ -77,7 +77,7 @@ timestamp** (run `git log -1 --format=\"%ci|%H|%s\" HEAD` for the timestamp, and
 **update `README.md`, `AGENTS.md` and `docs/` when behaviour or operating instructions changed**, and push to `main`.
 The build workflow (`.github/workflows/build.yml`) calls `.github/workflows/ci.yml` as a reusable workflow for
 the whole ci pipeline (ruff, format, mypy, vulture, deptry and pytest with the 100% branch-coverage gate on
-an Ubuntu/macOS/Windows x Python 3.11/3.12/3.13 matrix), then the Linux memory-regression benchmarks. Every
+an Ubuntu/macOS/Windows x Python 3.12/3.13 matrix), then the Linux memory-regression benchmarks. Every
 push to `main` runs the whole pipeline - matrix, benchmarks, the five OS builds and the two installer smokes;
 nothing is released unless the version in pyproject.toml/autoclip/__init__.py/snapcraft.yaml was bumped and
 no matching `v*` tag exists. A failed leg skips `build`/`installers`/`release`; a snap that cannot be built
@@ -197,7 +197,7 @@ docs/             stt-comparison.md - the measured comparison of transcription m
                  UPGRADING-4.0.md - the 3.x -> 4.0 migration; UPGRADING-4.0.2.md - the 4.0.1 → 4.0.2 one (engine-derived quality/mode/LLM)
 AGENTS.md        this file (guidance for coding agents)
 pyproject.toml    deps, ruff, mypy(strict), pytest(+coverage gate, `network` marker), coverage(multiprocessing)
-.github/workflows/ci.yml       ubuntu/macos/windows x py3.11/3.12/3.13 (reusable for build.yml on main; standalone for other branches), then re-run with Pillow>=12.3
+.github/workflows/ci.yml       ubuntu/macos/windows x py3.12/3.13 (reusable for build.yml on main; standalone for other branches), then re-run with Pillow>=12.3
 .github/workflows/pr-gate.yml  pull-request gate: ci checks, all OS builds, and Docker smoke build
 .github/workflows/network.yml  weekly (and manual) real-platform downloader tests
 .github/workflows/e2e.yml      manual command-line end-to-end runs (results uploaded as an artifact)
@@ -288,18 +288,26 @@ least-burdensome bitrate (an unknown bitrate or frame rate always loses), so the
 
 ### select_moments (per kind)
 1. `text_candidates`: every run of consecutive transcript segments that starts and ends on a sentence boundary and
-   fits the kind's `[min_seconds, max_seconds]` (ignores segments ending after the media duration - a subtitle file may
-   be longer than its video). Falls back to `audio_candidates` (windows every 2 s) with a warning when none exist.
-   `target_seconds` (the recommended length) is a preference, not a limit: `length_bonus` gives candidates near it a
-   small score bonus, so the clips tend to have that length while the scene type still decides the content.
+   fits the kind's `[min_seconds, max_seconds]` (a segment ending after the media duration is clamped to it; a subtitle
+   file may be longer than its video). A sentence boundary is terminal punctuation, a pause >= 0.6 s or the last
+   segment (`store.is_boundary`). Above `TEXT_CANDIDATES_CAP` (1000) the pairs are thinned by a time-stratified sample
+   (equal quota per time bucket), so every part of the video keeps its share; below it every admissible run is scored.
+   Falls back to `audio_candidates` (windows every 2 s) with a warning when a transcript exists but yields none.
 2. Features are computed **once per kind** as NumPy arrays using prefix sums (O(1) per candidate regardless of window
-   length): `audio_features` (energy, variety, pause) + `text_features` (rate, punct, digits, hook, one per lexicon, `kw`).
+   length): `audio_features` (energy, variety, pause) + `text_features` (rate, punct, digits, hook, weak_close,
+   dangling_open, one per lexicon, `kw`) + a `length` term (distance from the middle of the kind's range). Every
+   feature is winsorised at ±3 after standardisation.
 3. For each scene: `scene_score` = sum of `weight * zscore(feature)` from `STYLES[scene]` (+ `kw` weight 1.5 if
-   `clips.keywords`), then `pick()` greedily takes the best candidates that overlap neither each other nor `taken`
-   windows of earlier scenes (1 s gap). **Scene order therefore means priority.**
-4. Optional LLM re-rank per scene (`_rerank`: `0.4*z(heuristic) + 0.6*(llm-5)/2`; any failure keeps heuristic order);
-   `skip.llm` turns it off. Padding for text picks uses the internal constants `CLIP_PAD_START` and
-   `CLIP_PAD_END`; audio-only picks snap to quiet frames.
+   `clips.keywords`); when fewer than two weighted features exist (audio-only selection) a signed energy fallback is
+   blended in and a warning is logged. Then `pick()` greedily takes the best candidates that overlap neither each other
+   nor `taken` windows of earlier scenes (1 s gap), with a proximity penalty (`PICK_DIVERSITY`). **Scene order
+   therefore means priority.**
+4. Optional LLM re-rank per scene (`_rerank`: `0.4*z(heuristic) + 0.6*(llm-5)/2`; any failure keeps heuristic order,
+   and an omitted candidate keeps `llm_score=None` with its heuristic term); `skip.llm` turns it off. Padding for text
+   picks uses the internal constants `CLIP_PAD_START` and `CLIP_PAD_END`; audio-only picks snap to quiet frames. Shot
+   cuts then snap each edge **outward only** (a start earlier, an end later, within `SCENE_SNAP_RADIUS_SECONDS`, bounded
+   by the neighbouring sentence plus the pad); each edge is accepted only when the length contract and the reserved
+   (already rendered) spans still hold. Finalized spans are reserved for later scenes.
 
 Candidates are **not stored in SQLite** (an earlier design did; it exploded to millions of rows for long clips x scenes).
 
@@ -661,9 +669,11 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
    every DPDFNet setting changed the text (CER 0.3-0.5 against the un-enhanced transcript, while the run-to-run noise
    of the same audio is ~0.1). That is why `enhance.snr_threshold_db` measures every chunk first and leaves clean
    audio alone. Only the DPDFNet models support `attenuation_limit_db`; a *larger* value allows *more* suppression.
-9. **The padding and the cut snapping can push a clip over its maximum.** `CLIP_PAD_START`/`CLIP_PAD_END` and the
-   cut snapping add up to ~3 s to a window that was within the range, so the window is clamped to `max_seconds` again
-   after the snapping. (Shot-change snapping itself was removed in 4.0.) The minimum is the harder half: the pause removal happens at render time, so `compute_keep`
+9. **The padding and the cut snapping can push a clip over its maximum.** `CLIP_PAD_START`/`CLIP_PAD_END` (0.45 s) and
+   the outward cut snap (up to 2 s per edge) can exceed `max_seconds`, so each snapped edge is accepted only when the
+   final span is still within `[min_seconds, max_seconds]` and overlaps no reserved span; otherwise that edge keeps its
+   padded value (or the whole window reverts to the exact candidate when even the padding breaks the contract). The
+   minimum is the harder half: the pause removal happens at render time, so `compute_keep`
    gets the kind's `min_seconds` and gives the smallest cuts back when the clip would end up too short.
 10. **Drawing text straight onto an RGBA canvas leaves dark fringes.** `render_text_image` draws text/outline/highlight on
    separate pre-coloured transparent layers and alpha-composites them.
@@ -675,7 +685,8 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
     intended (and documented), not a bug.
 15. **Do not use `caplog` for CLI tests** (see section 8) and do not call `setup_logging` in library code.
 16. **Config key names matter:** `scenes` = scene types (a list is per-type clips, not a blend). Do not reintroduce
-    `style`, `snap_scenes`, a `snap_to_cuts` file key or a `skip.snap` entry; shot-change snapping is gone with it.
+    `style`, `snap_scenes`, a `snap_to_cuts` file key or a `skip.snap` entry: shot snapping is automatic (gotcha 9),
+    not configurable.
 17. **A frozen build has no Python and no package.** `tools/frozen_entry.py` is its entry point (a frozen
     `__main__` cannot use a relative import); it only calls `autoclip.frozen.main`, where no argument opens
     the desktop app and any argument runs the command line. The app runs *itself* for a pipeline
@@ -779,7 +790,7 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
 34. **Optimized segments are closed and dropped as soon as they are committed.** The old MoviePy chain/compose path kept all parts in Python and OOM-killed multi-hour inputs; the new path encodes each kept span with FFmpeg, records it in `optimizer.json`, and concatenates only after the scan completes. Do not hold clip objects, decode the whole source again for a SNR pass, or bypass the manifest during assembly.
 34a. **The old pydub path is gone.** `audioop-lts` was removed with it; scan changes live in `speech.py` and are pinned by tests comparing the energy track to `frame_energy_db`. A scanner change must not regress interval IoU or reintroduce a full-file array.
 35. **A red CI leg with no failing-test annotation has died before `report.failed`, not after.** Under `GITHUB_ACTIONS`, `tests/conftest.py` prints every failure as an `::error file=...,line=...` annotation (nodeid + traceback tail); `Print the coverage gaps` turns the missing arcs into `::error` lines via `coverage report --show-missing` and awk (it swallows its own failures with `|| true`). If a leg prints no test failure but exits 1, the interpreter itself died: `BrokenProcessPool` (see 37b) or a hard fault. Read the job annotations first; raw logs and artifacts are 403 for anonymous readers -- the annotations are the only unauthenticated failure surface.
-36. **Coverage's `sys.settrace` on Python <= 3.11 cannot attribute arcs that exit an `async-with` body** - it reports them as missing although the tests hit them; 3.12+ uses PEP 669 `sys.monitoring` and attributes them. The two sites are `unregister` (the arc to the implicit exit) and the download handler's reuse-archive branch (`257->259`). The fix is returning through traced `return` lines (early returns, or extract `async def` helpers), never `pragma: no cover` and never `exclude_also`.
+36. **Coverage's `sys.settrace` on Python <= 3.11 (no longer in the matrix) could not attribute arcs that exit an `async-with` body** - it reported them as missing although the tests hit them; 3.12+ uses PEP 669 `sys.monitoring` and attributes them. The two sites were `unregister` (the arc to the implicit exit) and the download handler's reuse-archive branch (`257->259`). The fix is returning through traced `return` lines (early returns, or extract `async def` helpers), never `pragma: no cover` and never `exclude_also`.
 37. **The three recurring Windows causes** (all seen on the 2026-11-15 push; all healed by the v4.0.1 patch set): **(a)** An integration test that lets the server job re-enter `python -m autoclip` as a fresh subprocess loses the stub and tries to download a real faster-whisper model; anonymous HF requests get rate-limited and every "completed" assertion dies. Fix: every pipeline integration test sets `AUTOCLIP_SERVER_INPROCESS=1` (as `test_parity.py` and `test_cancel.py` already did). **(b)** `noisereduce` spawns joblib/loky workers that must un-serialize SpectralGate's bound method; Windows is spawn-only, the unpickle fails, every clip fails with `BrokenProcessPool: A task has failed to un-serialize.` POSIX is fork-tolerant. Fix: `n_jobs=1` on `os.name == "nt"`. **(c)** Tests that render into the default output root (`~\Videos\clips`) share `.work\talk\autoclip.db` with whatever ran earlier in the suite; `Store(fresh=True)` unlinking it raises `PermissionError: [WinError 32]` on Windows. Fix: pipeline tests pass `output_dir=...` or set `AUTOCLIP_OUTPUT_DIR` (never weaken the test or the `assert`).
 38. **Never let a test that renders touch the platform default output root.** `download.time_range`-aware checks aside, several tests were relying on the default `~\Videos\clips` being empty, and every new render invalidated that. Every full-pipeline test pins a `tmp_path` root, and the same for the shared `.work` folder; POSIX tolerated the shared file (unlink works), Windows did not (WinError 32).
 39. **macOS arm64 hosted runners can refuse jobs indefinitely** ("The job was not acquired by Runner of type hosted even after multiple attempts"). Cancellation is not success but it is not failure either, and it makes `ci` non-success, which skips `build` and `release` by `needs`. There is no repo-side fix: re-run the failed/cancelled jobs until a runner acquires one.
@@ -891,3 +902,15 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
   `download.allow`/`download.deny` talk about. `generic` means "any other web page".
 * **group** - a named set of families (`@popular`, `@social`, `@video`, `@all` or a user group) usable in
   `allow`/`deny` and for per-group settings.
+
+## Design decisions
+
+A short index; the reasoned record with evidence and rejected options lives in `docs/selection-quality.md`.
+
+- **D-001** - Shot snapping stays automatic and is outward-only: a start never moves later, an end never earlier, both bounded by the neighbouring sentence edge plus the pad.
+- **D-002** - Heuristic titles are long-clip only; short clips get a title only from the LLM.
+- **D-003** - Short and long clips are selected independently: a teaser and a context clip may cover the same content. "Never reused" is a within-kind guarantee.
+- **D-004** - The candidate cap is a time-stratified sample with an equal quota per time bucket; below the cap the output is bit-identical to full enumeration.
+- **D-005** - Z-scores are winsorised at ±3; completeness (`weak_close`, `dangling_open`), a length term and a pick-diversity penalty shape `best`.
+- **D-006** - Audio-only scenes with fewer than two weighted features blend a signed energy fallback and log a warning.
+- **D-007** - A partial LLM reply never invents scores: omitted candidates keep `llm_score=None` and their heuristic term.

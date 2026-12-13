@@ -15,13 +15,11 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, ParamSpec, Protocol, TextIO, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Protocol, TextIO, cast, overload
 
 if TYPE_CHECKING:
     from .resources import ResourceMonitor
 
-P = ParamSpec("P")
-R = TypeVar("R")
 LOG = logging.getLogger("autoclip")
 
 
@@ -209,14 +207,14 @@ def speed_text(media_seconds: float, wall_seconds: float) -> str:
 
 
 @overload
-def traced(fn: Callable[P, R], /) -> Callable[P, R]: ...
+def traced[**P, R](fn: Callable[P, R], /) -> Callable[P, R]: ...
 
 
 @overload
-def traced(label: str | None = None, /, level: int = logging.INFO) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
+def traced[**P, R](label: str | None = None, /, level: int = logging.INFO) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
 
 
-def traced(
+def traced[**P, R](
     label_or_fn: Callable[P, R] | str | None = None, /, level: int = logging.INFO
 ) -> Callable[[Callable[P, R]], Callable[P, R]] | Callable[P, R]:
     """Universal operation decorator: stdout spec lines, structured log lines and resource balancing.

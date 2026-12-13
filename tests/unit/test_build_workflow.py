@@ -86,7 +86,7 @@ def test_the_release_gate_runs_the_whole_pipeline_on_a_matrix() -> None:
     legs = _job("test", callee)
     for os_name in ("ubuntu-latest", "macos-latest", "windows-latest"):
         assert os_name in legs
-    for py in ("3.11", "3.12", "3.13"):
+    for py in ("3.12", "3.13"):
         assert py in legs
     for cmd in ("ruff check .", "ruff format --check .", "mypy autoclip tests tools", "vulture", "deptry .", "pytest"):
         assert cmd in legs
@@ -154,7 +154,7 @@ def test_the_pr_gate_runs_the_same_legs_as_ci_yml() -> None:
     for os_name in ("ubuntu-latest", "macos-latest", "windows-latest"):
         assert os_name in legs
         assert os_name in ci_job
-    for py in ("3.11", "3.12", "3.13"):
+    for py in ("3.12", "3.13"):
         assert py in legs
         assert py in ci_job
 

@@ -103,17 +103,94 @@ def test_text_candidates_are_capped_on_a_long_transcript(monkeypatch: pytest.Mon
     assert any("evenly spread" in record.getMessage() for record in caplog.records if record.levelno == logging.WARNING)
 
 
+def test_text_candidates_cap_keeps_every_part_of_the_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The capped sample must cover the whole video, not just its tail (the old halving kept 99% there)."""
+    monkeypatch.setattr(moments, "TEXT_CANDIDATES_CAP", 50)
+    segs = [(k * 3.0, k * 3.0 + 3.0, "Sentence.", True) for k in range(600)]  # 30 minutes
+    kind = cfg().clips.long.__class__(min_seconds=10, max_seconds=60)
+    cands = text_candidates(segs, kind, 1800.0)
+    deciles = np.histogram(cands.start, bins=10, range=(0, 1800))[0]
+    assert len(cands) <= 50 and (deciles > 0).all() and len(np.unique(cands.i)) >= 40
+
+
+def test_text_candidates_clamp_the_tail_to_the_media_duration() -> None:
+    """A final segment ending after the video still yields the valid clamped window."""
+    kind = cfg().clips.long.__class__(min_seconds=20, max_seconds=60)
+    tail = [(20.0, 30.0, "a.", True), (30.0, 45.0, "b.", True)]
+    found = text_candidates(tail, kind, 40.0)
+    assert len(found) == 1 and (found.start[0], found.end[0]) == (20.0, 40.0)
+
+
 def test_audio_candidates() -> None:
     c = cfg()
     cands = audio_candidates(30, c.clips.short)
     assert np.all(cands.i == -1) and np.min(cands.start) == 0 and np.max(cands.end) <= 30
     assert len(audio_candidates(3, c.clips.short)) == 0
+    # the +0.01 tolerance at the very end must not produce a window shorter than the kind's minimum
+    tail = audio_candidates(99.995, c.clips.short)
+    assert np.all(tail.end - tail.start >= c.clips.short.min_seconds - 1e-9)
 
 
 def test_zscore() -> None:
     z = zscore(np.array([1.0, 2.0, 3.0]))
     assert z.mean() == pytest.approx(0) and z.std() == pytest.approx(1)
     assert not zscore(np.ones(4)).any()
+
+
+def test_zscore_winsorises_outliers() -> None:
+    """One extreme value must not own the whole scale (a 1% lexicon hit would sit at z≈10 otherwise)."""
+    v = np.zeros(100)
+    v[0] = 1.0
+    z = zscore(v)
+    assert z.max() <= 3.0 and z.min() >= -3.0 and z[0] == 3.0
+    assert zscore(np.ones(4)).sum() == 0  # constant feature stays all zeros
+
+
+def test_completeness_features_mark_dangling_windows() -> None:
+    from autoclip.core.moments import _opens_mid_thought
+    from autoclip.core.store import ends_sentence
+
+    assert _opens_mid_thought("And then he left.") and _opens_mid_thought("which means it worked.")
+    assert not _opens_mid_thought("The door opened.") and not _opens_mid_thought("")
+    assert ends_sentence("Done.") and ends_sentence("Done.]") and ends_sentence("Done.)")
+    assert not ends_sentence("went to the")
+
+
+def test_best_prefers_a_complete_window_over_an_equally_sized_dangling_one() -> None:
+    """Same length, same audio: the window that opens and closes cleanly wins."""
+    segs = [(0.0, 3.0, "And then he went", True), (4.0, 7.0, "The door opened.", True)]
+    c = cfg(clips={"short": {"count": 1, "min_seconds": 3, "max_seconds": 3.1}})
+    cands = text_candidates(segs, c.clips.short, 40)
+    lex, kw = build_lexicons(c)
+    feats = audio_features(cands, np.full(80, -30.0, np.float32)) | text_features(cands, segs, lex, kw)
+    z = {f: zscore(feats[f]) for f in feats}
+    scores = scene_score(feats, "best", False, z)
+    assert len(cands) == 2
+    assert scores[1] > scores[0]  # "The door opened." beats "And then he went"
+
+
+def test_length_feature_prefers_the_middle_of_the_range() -> None:
+    feats = {"energy": np.zeros(3), "length": -np.abs(np.log(np.array([2.0, 5.0, 9.0]) / np.sqrt(2.0 * 9.0)))}
+    z = {f: zscore(feats[f]) for f in feats}
+    assert int(np.argmax(scene_score(feats, "best", False, z))) == 1
+
+
+def test_pick_diversity_spreads_picks_away_from_one_block() -> None:
+    cands = Candidates(np.zeros(3, np.int64), np.zeros(3, np.int64), np.array([0.0, 11.5, 60.0]), np.array([10.0, 21.5, 70.0]))
+    scores = np.array([1.0, 0.99, 0.9])
+    assert pick(cands, scores, 2, []) == [0, 1]  # without diversity the adjacent window wins
+    assert pick(cands, scores, 2, [], diversity=1.0) == [0, 2]  # its proximity penalty lets the distant one win
+
+
+def test_audio_only_fallback_ranks_a_text_defined_scene() -> None:
+    """Without a transcript, a scene whose weights are all text must still rank windows, not pick the first."""
+    c = cfg()
+    cands = audio_candidates(40, c.clips.short)
+    db = np.linspace(-50, -10, 81, dtype=np.float32)  # a loudness ramp
+    feats = audio_features(cands, db)
+    z = {f: zscore(feats[f]) for f in feats}
+    scores = scene_score(feats, "educational", False, z)
+    assert scores.max() > scores.min() and int(np.argmax(scores)) != 0
 
 
 def feature_set(config: Config) -> tuple[Any, dict[str, Any]]:
@@ -162,6 +239,50 @@ def test_pick_is_greedy_non_overlapping_and_respects_taken() -> None:
     assert cands.end[avoiding[0]] + 1.0 <= 5.0 or cands.start[avoiding[0]] >= 21.0  # stays clear of already-taken windows
     assert len(pick(cands, scores, 100, [])) < 100  # runs out of room instead of overlapping
     assert pick(cands, scores, 3, [(0.0, 100.0)]) == []
+
+
+def test_pick_reserved_spans_need_only_disjointness() -> None:
+    """Rendered spans are reserved without the 1 s selection gap: they only have to stay disjoint."""
+    cands = Candidates(np.zeros(3, np.int64), np.zeros(3, np.int64), np.array([0.0, 10.0, 15.5]), np.array([5.0, 15.0, 20.5]))
+    scores = np.array([3.0, 2.0, 1.0])
+    assert pick(cands, scores, 2, []) == [0, 1]
+    assert pick(cands, scores, 2, [], reserved=[(10.0, 15.0)]) == [0, 2]  # 15.5 only touches the span
+    assert pick(cands, scores, 2, [(10.0, 15.0)]) == [0]  # taken keeps its 1 s margin
+
+
+def test_snap_edge_only_moves_outward_within_the_bound() -> None:
+    """A start snap never moves later, an end snap never earlier, and the sentence bound wins."""
+    from autoclip.core.moments import _snap_edge
+
+    assert _snap_edge([8.0], 9.0, 2.0, start=True, bound=8.5) == 8.5  # clamped to the previous sentence
+    assert _snap_edge([12.0], 11.0, 2.0, start=False, bound=11.5) == 11.5  # clamped to the next sentence
+    assert _snap_edge([5.0], 9.0, 2.0, start=True, bound=0.0) == 9.0  # the cut is outside the radius
+    assert _snap_edge([15.0], 11.0, 2.0, start=False, bound=20.0) == 11.0
+    assert _snap_edge([], 9.0, 2.0, start=True, bound=0.0) == 9.0
+    assert _snap_edge([], 9.0, 2.0, start=False, bound=20.0) == 9.0
+
+
+def test_fits_checks_length_and_reserved_overlap() -> None:
+    from autoclip.core.config import KindCfg
+    from autoclip.core.moments import _fits
+
+    kind = KindCfg(min_seconds=3, max_seconds=10)
+    assert _fits(0.0, 5.0, kind, [])
+    assert not _fits(0.0, 5.0, kind, [(4.5, 8.0)])  # overlaps a reserved span
+    assert _fits(0.0, 5.0, kind, [(5.0, 8.0)])  # touching is disjoint
+    assert not _fits(0.0, 2.0, kind, [])  # below the minimum
+
+
+def test_final_spans_never_overlap_after_snapping(media: Media, pipeline: Any, tmp_path: Path) -> None:
+    """A snapped end that reaches into the next pick's window is rejected, not rendered overlapping."""
+    store, cache, info, db = pipeline
+    load_segments(store, media)
+    cfg = make_cfg(media, tmp_path, None, clips={"scenes": ["best"], "short": {"count": 3, "min_seconds": 3, "max_seconds": 5}})
+    # A cut just after every sentence's end invites each end snap to grow into the next window.
+    picks = select_moments(media.video, info, store, cache, cfg, "short", db, True, shots=[4.0, 8.0, 12.0])
+    spans = sorted((m.start, m.end) for m in picks)
+    assert len(spans) >= 2
+    assert all(b[0] >= a[1] for a, b in zip(spans, spans[1:], strict=False))
 
 
 @pytest.fixture
@@ -244,6 +365,50 @@ def test_offline_selection_skips_the_llm(media: Media, pipeline: Any, tmp_path: 
     assert picks and all(not m.caption for m in picks)
 
 
+def test_llm_rerank_ignores_duplicates_and_non_finite_scores(llm_server: dict[str, Any]) -> None:
+    top = [Moment(0, 10, "some text", score=1.0) for _ in range(3)]
+    llm_server["reply"] = lambda path: {
+        "message": {
+            "role": "assistant",
+            "content": json.dumps(
+                {
+                    "scores": [
+                        {"id": 0, "score": 2, "title": "first"},
+                        {"id": 0, "score": 9, "title": "second"},
+                        {"id": 1, "score": float("nan"), "title": "not a number"},
+                    ]
+                }
+            ),
+        }
+    }
+    assert llm_rerank(top, cfg(llm={"base_url": llm_server["url"]}), "funny") == {0: (2.0, "first")}
+    assert llm_rerank([], cfg(llm={"base_url": llm_server["url"]}), "funny") == {}  # no candidates: no request
+
+
+def test_rerank_partial_ratings_never_invent_llm_scores(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from autoclip.core import moments as mm
+
+    top = [Moment(0, 10, "a", score=3.0), Moment(10, 20, "b", score=2.0), Moment(20, 30, "c", score=1.0)]
+    monkeypatch.setattr(mm, "llm_rerank", lambda *a, **k: {1: (10.0, "only b")})
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        out = mm._rerank(top, 3, cfg(), "funny")
+    by_text = {m.text: m for m in out}
+    assert by_text["b"].llm_score == 10.0 and by_text["b"].title == "only b"
+    assert by_text["a"].llm_score is None and by_text["c"].llm_score is None  # unrated is not "rated 5"
+    assert "rated 1 of 3" in caplog.text
+
+
+def test_rerank_without_ratings_keeps_the_heuristic_order(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from autoclip.core import moments as mm
+
+    top = [Moment(0, 10, "a", score=3.0), Moment(10, 20, "b", score=2.0)]
+    monkeypatch.setattr(mm, "llm_rerank", lambda *a, **k: {})
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        out = mm._rerank(top, 2, cfg(), "funny")
+    assert [m.text for m in out] == ["a", "b"] and all(m.llm_score is None for m in out)
+    assert "no usable rating" in caplog.text
+
+
 def test_make_title() -> None:
     assert make_title("Um, I think so. And more.") == "Um, I think so."
     assert make_title("x" * 100).endswith("\u2026") and len(make_title("x" * 100)) == 71
@@ -293,7 +458,8 @@ def test_each_scene_type_gets_its_own_distinct_moments(media: Media, pipeline: A
     spans = sorted((m.start, m.end) for m in picks)
     assert all(b[0] >= a[1] for a, b in zip(spans, spans[1:], strict=False))  # no moment is reused under another label
     best_funny = max((m for m in picks if m.scene == "funny"), key=lambda m: m.score or 0)
-    assert "haha" in best_funny.text and all(m.title for m in picks) and all(0 <= m.start < m.end <= 40 for m in picks)
+    # Short clips get a title only from the model; without an LLM they stay title-less (long clips get a heuristic).
+    assert "haha" in best_funny.text and all(not m.title for m in picks) and all(0 <= m.start < m.end <= 40 for m in picks)
 
 
 def test_all_scene_types(media: Media, pipeline: Any, tmp_path: Path) -> None:
@@ -335,6 +501,25 @@ def test_audio_snap_falls_back_when_the_window_gets_too_short(
     monkeypatch.setattr(moments, "snap_to_quiet", lambda _db, t, _r, _total: 0.0 if t < 20 else 1.0)
     (pick_,) = select(media, pipeline, tmp_path, have_text=False, clips={"short": {"count": 1, "min_seconds": 8, "max_seconds": 10}})
     assert pick_.end - pick_.start >= 8  # the bogus snap result was rejected and the original window kept
+
+
+def test_snapping_moves_a_start_outward_to_a_shot_cut(media: Media, pipeline: Any, tmp_path: Path) -> None:
+    """An outward start snap is accepted when the cut sits just before the window."""
+    from autoclip.core.models import Segment
+
+    store, cache, info, db = pipeline
+    store.put_segments([Segment(k * 4.0, k * 4.0 + 3.0, "secret secret." if k == 1 else "Plain words.", [], False) for k in range(10)])
+    cfg = make_cfg(media, tmp_path, None, clips={"scenes": ["best"], "short": {"count": 1, "min_seconds": 3, "max_seconds": 5}})
+    picks = select_moments(media.video, info, store, cache, cfg, "short", db, True, shots=[3.5, 7.5])
+    assert picks and picks[0].start == pytest.approx(3.5)
+
+
+def test_audio_only_text_defined_scene_warns(media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    store, cache, info, db = pipeline
+    cfg = make_cfg(media, tmp_path, None, clips={"scenes": ["educational"], "short": {"count": 1, "min_seconds": 8, "max_seconds": 10}})
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        picks = select_moments(media.video, info, store, cache, cfg, "short", db, False)
+    assert picks and "audio fallback" in caplog.text
 
 
 def test_no_candidates_means_no_moments(media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -395,7 +580,9 @@ def test_shot_boundaries_snap_selected_edges_without_breaking_the_contract(media
     cfg = make_cfg(media, tmp_path, None, clips={"scenes": ["best"], "short": {"count": 1, "min_seconds": 3, "max_seconds": 5}})
     picks = select_moments(media.video, info, store, cache, cfg, "short", db, True, shots=[0.15, 4.3])
     assert picks
-    assert picks[0].start == pytest.approx(0.15)
+    # Outward-only snapping: the start never moves later (it would cut the first word), the end
+    # may move later to the next visible cut, bounded by the next sentence's edge plus the pad.
+    assert picks[0].start == pytest.approx(0.0)
     assert picks[0].end == pytest.approx(4.3)
     assert cfg.clips.short.min_seconds <= picks[0].end - picks[0].start <= cfg.clips.short.max_seconds
 

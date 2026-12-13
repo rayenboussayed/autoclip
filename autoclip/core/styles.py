@@ -6,7 +6,9 @@ from typing import Final
 
 #: Feature weights per style. Features are z-scored across all candidate windows before weighting.
 STYLES: Final[dict[str, dict[str, float]]] = {
-    "best": dict(energy=1.0, variety=0.6, rate=0.4, hook=1.0, punct=0.5, emphasis=1.0, pause=-0.6),
+    "best": dict(
+        energy=1.0, variety=0.6, rate=0.4, hook=1.0, punct=0.5, emphasis=1.0, pause=-0.6, length=0.5, weak_close=-0.8, dangling_open=-0.8
+    ),
     "attractive": dict(hook=1.5, energy=0.8, variety=0.8, punct=0.8, emphasis=1.0, love=0.3, pause=-0.5),
     "exciting": dict(energy=1.5, variety=0.8, rate=1.0, punct=1.0, exciting=1.2, pause=-0.5),
     "funny": dict(funny=2.0, variety=1.0, punct=0.8, energy=0.5, rate=0.4),

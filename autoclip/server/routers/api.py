@@ -325,8 +325,8 @@ def prune_download_locks() -> None:
 async def _archive_zip(job: Job) -> Path:
     """Return a fresh archive for ``job``; rebuild it under the per-job lock when stale.
 
-    Split out so arcs leaving the ``async with`` land on a traced line on every platform and
-    Python version (3.11's settrace misattributes branch arcs that exit an async-with body).
+    Split out so arcs leaving the ``async with`` land on a traced line: coverage's line-based
+    tracing can misattribute branch arcs that exit an async-with body.
     """
     zip_path = job_zip_path(job.job_id)
     async with _download_locks[job.job_id]:  # one rebuild per job: concurrent clicks share the archive

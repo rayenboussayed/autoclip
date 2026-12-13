@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from autoclip.core.captions import Chunk, make_chunks
 from autoclip.core.media import probe
-from autoclip.core.moments import audio_features, build_lexicons, scene_score, text_candidates, text_features
+from autoclip.core.moments import audio_features, build_lexicons, scene_score, text_candidates, text_features, zscore
 from autoclip.core.speech import SpeechScan, scan_audio
 from autoclip.core.transcript import load_transcript_file
 from tests.support import Media, make_cfg
@@ -68,13 +68,42 @@ def test_moments_scoring_perf(media: Media, tmp_path: Path) -> None:
         cands = text_candidates(segs, cfg.clips.kind("long"), 1000.0)
         db = np.zeros(2000, dtype=np.float32)  # 0.5 s energy frames for 1,000 s (values are irrelevant here)
         feats = audio_features(cands, db) | text_features(cands, segs, lex, kwfn)
+        # Standardise once, then score every scene - the production path (select_moments).
+        zfeats = {f: zscore(values) for f, values in feats.items()}
         n_cands = len(cands)
-        all_scores = [scene_score(feats, scene, kwfn is not None) for scene in cfg.clips.scene_list()]
+        all_scores = [scene_score(feats, scene, kwfn is not None, zfeats) for scene in cfg.clips.scene_list()]
 
     _timed("moments scoring (2000 segments)", work)
     assert n_cands > 0
     for score_row in all_scores:
         assert np.all(np.isfinite(score_row))
+
+
+def test_capped_candidates_perf(media: Media, tmp_path: Path) -> None:
+    """A 1 h transcript far above the cap: counting + stratified sampling stays linear-ish."""
+    cfg = make_cfg(media, tmp_path)
+    segs = [(i * 1.0, i * 1.0 + 1.0, "Sentence.", True) for i in range(3600)]
+    kept = 0
+
+    def work() -> None:
+        nonlocal kept
+        kept = len(text_candidates(segs, cfg.clips.kind("long"), 3600.0))
+
+    _timed("text_candidates capped (1 h, 1 s segments)", work)
+    assert 0 < kept <= 1000
+
+
+def test_timeline_mapping_perf() -> None:
+    """Mapping 18k word spans through 1,500 kept ranges (the 2 h raw scale)."""
+    from autoclip.core.audio import Timeline
+
+    timeline = Timeline([(k * 2.0, k * 2.0 + 1.0) for k in range(1500)])
+
+    def work() -> None:
+        for k in range(18000):
+            timeline.map_range(k * 0.4, k * 0.4 + 10.0)
+
+    _timed("Timeline.map_range (18k words x 1500 keeps)", work)
 
 
 def test_make_chunks_perf(media: Media, tmp_path: Path) -> None:

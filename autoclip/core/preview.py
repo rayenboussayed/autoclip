@@ -106,7 +106,8 @@ def _canvas(frame: U8, w: int, h: int, cfg: Config) -> U8:
         try:
             from PIL import Image
 
-            img = np.asarray(Image.open(bg).convert("RGB"))
+            with Image.open(bg) as opened:
+                img = np.asarray(opened.convert("RGB"))
             canvas = _cover(img, w, h)
         except Exception as e:
             log.warning("background image '%s' unavailable (%s): using blur", bg, e)

@@ -4,6 +4,37 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
+## [Unreleased]
+
+### Added
+
+- Time-stratified candidate sampling: above `TEXT_CANDIDATES_CAP` every part of the video keeps its share instead of the old halving, which left ~80% of a long video unscorable (2 h measured: 171 distinct starts, 995 of 1000 candidates in the last decile).
+- Completeness features (`weak_close`, `dangling_open`), a length preference for `best`, and a proximity-diversity term in the picker.
+- Audio-only selection blends a signed energy fallback when a scene has fewer than two available features, with a warning (previously `educational` picked the first window and `inspiring`/`controversial` were identical).
+- `LESSON.md` and `docs/selection-quality.md` (decision record).
+
+### Changed
+
+- Requires Python 3.12+; the CI matrix is 3.12/3.13. `numpy>=2.5`, `av>=19`, `opencv-python-headless>=5.0,<6`, `scenedetect-headless>=0.7.4,<0.8`, dev `websockets>=13`.
+- The `ai` extra drops its unsatisfiable `pillow>=12.0` (Pillow is a core dependency) and requires `diffusers>=0.40` for the modern `dtype=` argument.
+- Heuristic titles are generated for long clips only; short clips keep a title only when the LLM wrote one (matches the documented design).
+- Short and long clips stay independently selected; the README now says a moment is never reused *within a kind*.
+- Shot snapping is outward-only (a start moves only earlier, an end only later, bounded by the neighbouring sentence edge), so it can no longer cut spoken words.
+- Finalized (padded/snapped) spans are reserved for later scenes and re-checked per edge instead of reverting the whole window.
+- Candidate generation for the transcript tail clamps a segment ending after the media duration instead of dropping the last valid window.
+
+### Fixed
+
+- Caption screens can no longer overlap the next screen: the 0.8 s minimum is capped at the next word, keeping the `.srt` cues and the burn-in in agreement.
+- A kept caption with no long-enough per-word sprite falls back to one whole-screen sprite instead of disappearing.
+- The caption band can no longer be positioned off the bottom of the frame; filler-gap closing never shrinks a word.
+- Partial or empty LLM re-rank replies no longer persist a made-up `llm_score=5.0`; duplicate ids are first-wins and non-finite scores are ignored.
+- `parse_hms` rejects malformed times (`1:2:3:4`, `1::2`, empty parts) and `clips.ranges` are validated at load instead of crashing mid-run; ranges clips store the kept source bounds, not the requested ones.
+- `Timeline.map_range` binary-searches the kept ranges instead of rescanning them per word (1.18 s -> milliseconds at 2 h scale).
+- The lexicon file and sidecar transcripts are part of the run key, and orphan clip rows of an interrupted selection are cleared instead of being duplicated.
+- Failed clips no longer get a caption sidecar or an "output" log line.
+- Cgroup files are read as UTF-8 and the preview background image is closed deterministically.
+
 ## [4.0.8] — 2026-12-08 20:24:39 UTC (commit `f3865ee`)
 
 - refactor: whole-repo audit pass (`docs/refactor-audit-4.0.7.md` has the slice list, evidence, and the deliberately-deferred items). Highlights: the optimizer no longer loads whole MP4s into RAM to publish segments; `render_job` cannot raise even when its database cannot open; `scan_audio` vectorises its per-block loudness; caption screens share one timed walk between the `.srt` sidecar and the burn-in and join incrementally instead of rebuilding per word; server jobs cannot strand in `running`, uploads get a 1 MiB config cap with HTTP 413, the job page connects over the WebSocket with a one-time ticket, and symlinked clips are no longer listed (the ZIP never archived them); download bootstrap failures surface as actionable errors instead of raw yt-dlp internals.

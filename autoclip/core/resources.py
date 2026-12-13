@@ -32,7 +32,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 def _read_int(path: Path) -> int | None:
     """An integer stored in a (cgroup) file, or ``None`` if missing, unreadable or not a number (e.g. ``max``)."""
     try:
-        text = path.read_text().strip()
+        text = path.read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return int(text) if text.isdigit() else None
@@ -70,7 +70,7 @@ def cgroup_memory_available(root: Path = CGROUP_ROOT) -> int | None:
 def cgroup_cpu_quota(root: Path = CGROUP_ROOT) -> float | None:
     """CPU quota in cores imposed by a container runtime (cgroup v2, then v1); ``None`` if unlimited."""
     with contextlib.suppress(Exception):  # unreadable or absurd file: fall through to the v1 files
-        quota, period = (root / "cpu.max").read_text().split()
+        quota, period = (root / "cpu.max").read_text(encoding="utf-8").split()
         q, p = int(quota), int(period)
         if p > 0 and q >= 0:
             return q / p
