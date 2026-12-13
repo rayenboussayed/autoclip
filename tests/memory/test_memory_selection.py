@@ -18,13 +18,16 @@ from autoclip.core.styles import STYLES
 cfg = parse(Config, {"clips": {"long": {"count": 1, "min_seconds": 180, "max_seconds": 600}}})
 # 2 h of 2 s segments: far above the candidate cap.
 segs = [(i * 2.0, i * 2.0 + 2.0, f"Sentence number {i} is here.", True) for i in range(3600)]
-cands = moments.text_candidates(segs, cfg.clips.long, 7200.0)
 db = np.linspace(-40, -10, 14400, dtype=np.float32)
 lex, kw = moments.build_lexicons(cfg)
-feats = moments.audio_features(cands, db) | moments.text_features(cands, segs, lex, kw)
-z = {f: moments.zscore(v) for f, v in feats.items()}
-for scene in STYLES:
-    moments.scene_score(feats, scene, False, z)
+cands = moments.text_candidates(segs, cfg.clips.long, 7200.0)
+# Repeat so the RSS poller gets enough samples on a fast runner (each pass is the real work).
+for _ in range(8):
+    cands = moments.text_candidates(segs, cfg.clips.long, 7200.0)
+    feats = moments.audio_features(cands, db) | moments.text_features(cands, segs, lex, kw)
+    z = {f: moments.zscore(v) for f, v in feats.items()}
+    for scene in STYLES:
+        moments.scene_score(feats, scene, False, z)
 print("candidates:", len(cands))
 """
 
