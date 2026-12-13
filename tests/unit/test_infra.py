@@ -36,6 +36,14 @@ def test_cgroup_memory_v2_v1_unlimited_missing(tmp_path: Path) -> None:
     assert cgroup_memory_available(tmp_path) is None
     (tmp_path / "memory.max").write_text("1000")
     assert cgroup_memory_available(tmp_path) == 995
+    # reclaimable page cache is credited back, never past the limit
+    (tmp_path / "memory.current").write_text("500")
+    (tmp_path / "memory.stat").write_text("anon 300\ninactive_file 200\n")
+    assert cgroup_memory_available(tmp_path) == 700
+    (tmp_path / "memory.stat").write_text("")
+    assert cgroup_memory_available(tmp_path) == 500
+    (tmp_path / "memory.stat").write_text("inactive_file not-a-number\n")
+    assert cgroup_memory_available(tmp_path) == 500
     v1 = tmp_path / "v1"
     (v1 / "memory").mkdir(parents=True)
     (v1 / "memory" / "memory.limit_in_bytes").write_text(str(2**63 - 4096))
@@ -43,6 +51,8 @@ def test_cgroup_memory_v2_v1_unlimited_missing(tmp_path: Path) -> None:
     assert cgroup_memory_available(v1) is None  # "unlimited" sentinel
     (v1 / "memory" / "memory.limit_in_bytes").write_text("100")
     assert cgroup_memory_available(v1) == 90
+    (v1 / "memory" / "memory.stat").write_text("total_inactive_file 5\n")
+    assert cgroup_memory_available(v1) == 95
 
 
 def test_cgroup_cpu_quota(tmp_path: Path) -> None:

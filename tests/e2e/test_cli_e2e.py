@@ -120,12 +120,13 @@ def test_manifest_video_renders_short_and_long_clips(
     expected_total = sum(expected.values()) + defaults.raw.count  # raw is always exported
     for kind, rows in clips.items():
         assert rows, kind
-        spans = sorted((float(row["start"]), float(row["end"])) for row in rows)
-        for row, (start, end) in zip(rows, spans, strict=False):
+        for row in rows:
+            start, end = float(row["start"]), float(row["end"])
             trimmed = float(row["trimmed"])
             assert 0 <= start < end <= info.duration + 1, (kind, row, info.duration)
             assert 0 < trimmed <= end - start + 0.01, (kind, row)
         # Rendered windows of one kind never overlap (they may touch at the edges).
+        spans = sorted((float(row["start"]), float(row["end"])) for row in rows)
         assert all(before[1] <= after[0] for before, after in zip(spans, spans[1:], strict=False)), (kind, spans)
         clip = rows[0]
         assert clip["scene"] == "best", clip
@@ -138,7 +139,11 @@ def test_manifest_video_renders_short_and_long_clips(
     )
     from autoclip.core.render import canvas_size  # noqa: PLC0415
 
-    side = quality_short_side(auto_quality(cpus=detect_cpu_count(), free_ram_mb=free_ram_mb()))  # the engine-derived tier of this host
+    # The tier is derived from live resources inside the subprocess; a second reading here can sit
+    # on the other side of a threshold. Read the engine's own logged decision when it is available.
+    quality_match = re.search(r"automation quality=(\w+)", result.log_path.read_text(encoding="utf-8") if result.log_path else "")
+    tier = quality_match.group(1) if quality_match else auto_quality(cpus=detect_cpu_count(), free_ram_mb=free_ram_mb())
+    side = quality_short_side(tier)
     short_dims = canvas_size("9:16", side, info.width, info.height)
     long_dims = canvas_size("16:9", side, info.width, info.height)
     assert (short["width"], short["height"]) == short_dims, short
@@ -150,10 +155,13 @@ def test_manifest_video_renders_short_and_long_clips(
         assert path.is_file() and path.stat().st_size > 10_000, path
         assert abs(probe(path).duration - float(clip["trimmed"])) <= 0.15, (kind, path)
         assert path.with_suffix(".srt").is_file() and path.with_suffix(".jpg").is_file(), path
-        assert len(clip_paths(path.parent)) == 1, path.parent
+        assert len(clip_paths(path.parent)) == expected[kind], path.parent
         assert_database_done(pipeline_dir / "out", source.stem)
     assert rendered_clips(result) == sorted(
-        path for kind in ("short", "long", "raw") for path in clip_paths(pipeline_dir / "out" / kind / source.stem)
+        path
+        for kind in ("short", "long", "raw")
+        for path in clip_paths(pipeline_dir / "out" / kind / source.stem)
+        if not path.name.endswith("_uncaptioned.mp4")  # a byte-copy derivative, not a render (invariant 8)
     )
 
     summary = level_summary(clips, info.duration)

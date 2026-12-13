@@ -257,10 +257,10 @@ def test_server_renders_an_uploaded_video(live_server: LiveServer, media: Media,
                 break
 
     final = _wait_for_completion(live_server.base_url, job_id)
-    assert live_server.stub_marker.exists(), "the server child never imported the whisper stub"
     assert final["state"] == "completed", final
     assert final["error"] is None, final
     assert final["percent"] == 100.0, final
+    assert live_server.stub_marker.exists(), "the server child never imported the whisper stub"
     assert states[-1] == "completed", states
     # A client that connected while the job still ran must have seen intermediate progress; one that
     # connected after the render only gets the final snapshot (the API replays the current state).

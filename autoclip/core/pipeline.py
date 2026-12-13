@@ -21,6 +21,7 @@ from .config import Config, KindCfg, parse_hms
 from .cutmap import CutMap, MeasuredTimeline
 from .derive.constants import SPLIT_SECONDS, quality_short_side
 from .derive.policy import fillers_from, load_lexicon
+from .errors import AutoclipError
 from .events import Cancelled, CancelToken, Reporter
 from .io import srt_time
 from .log import health_check, safe_path_text, traced
@@ -393,7 +394,14 @@ def process_video(
         want_text = wants_transcript(cfg) and original_info.has_audio
         # Fused STT belongs to the first assembly; a resumed one already has its transcript.
         build_transcript = want_text and not reached(saved_stage, "prepared")
-        selected_model = transcript_model() if build_transcript else ""
+        # Resolving the Whisper model can refuse a low-RAM machine. It is only needed when no
+        # subtitle/sidecar/cached transcript can serve the run, so a failure here must not abort it:
+        # get_transcript decides later and raises only if Whisper is really reached.
+        try:
+            selected_model = transcript_model() if build_transcript else ""
+        except AutoclipError as e:
+            log.warning("no Whisper model fits in memory (%s); continuing - a subtitle or cached transcript can still be used", e)
+            selected_model = ""
         fused = FusedStt(original_source, cfg, work, stem, want_text, selected_model, subtitle=subtitle) if build_transcript else None
         prepared = prepare_source(
             original_source,

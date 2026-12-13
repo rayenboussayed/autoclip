@@ -768,6 +768,24 @@ def test_ranges_source_bounds_follow_the_kept_timeline(media: Any, tmp_path: Pat
     store.close()
 
 
+def test_a_low_ram_machine_still_uses_a_subtitle(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Whisper RAM guard must not abort a run that a sidecar transcript can serve."""
+    from autoclip.core import pipeline as pm
+    from autoclip.core.errors import AutoclipError
+    from autoclip.core.hardware import cpu_encoder
+
+    def refuse() -> str:
+        raise AutoclipError("less than 400MB of RAM is usable; refusing to load a Whisper model")
+
+    monkeypatch.setattr(pm, "transcript_model", refuse)
+    out = tmp_path / "low-ram"
+    cfg = make_cfg(media, out, clips={"kinds": ["short"], "short": {"count": 1, "min_seconds": 5, "max_seconds": 10}})
+    cfg.captions.enabled = False
+    cfg.skip.title = True
+    done, failed = process_video(media.video, cfg, None, cpu_encoder(cfg.video, cfg.quality))
+    assert failed == 0 and done >= 1  # the sidecar next to media.video served the run
+
+
 def test_no_transcript_needed_when_every_text_step_is_skipped(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from autoclip.core import pipeline as pm
     from autoclip.core.hardware import cpu_encoder as ce

@@ -52,6 +52,6 @@ AI extra fixed (`dtype=` marked unverified offline).
 - [x] Adversarial reviewer subagents on the diff, findings re-verified and fixed
 - [x] Dependency resolver dry-run (`pip install --dry-run -e ".[dev]"` -> EXIT=0)
 - [x] Legacy API confirmed via the Context7 MCP (`dtype=` is current, `torch_dtype` the deprecated alias)
-- [!] Opt-in ladder e2e for the 350 s manifest video: run 1 executed the real pipeline (3 clips, 0 failed) and exposed the sparse-boundary bug (fixed). Count and source-resolution expectations were corrected; later runs are blocked by this container's RAM guard (`<400MB usable` with a 7.4/8 GB cgroup mostly page cache) and by YouTube format availability (360p rendition). Needs a CI-class machine.
-- [!] Localhost server e2e: the real server/upload/WebSocket reaches a terminal state, but the job produces no output under the same RAM pressure, so the Whisper-stub marker is never written. Retried with `AUTOCLIP_SERVER_INPROCESS=1`; same environment cause.
-- [!] `browse` MCP: blocked on the user pairing their browser.
+- [x] Opt-in ladder e2e for the 350 s manifest video: real download + pipeline green (`EXIT=0`, 5 short + 1 long + 1 raw), after correcting the count, source-resolution, row pairing, encode-tier and rendered-set oracles
+- [x] Localhost server e2e: real server/upload/WebSocket/ZIP green (`EXIT=0`) after crediting reclaimable page cache in the cgroup memory probe
+- [x] `browse` MCP: real browser paired (Brave on fedora); navigated to PyPI, extracted MoviePy's `pillow<12.0,>=9.2.0` requirement from the page and closed the tab

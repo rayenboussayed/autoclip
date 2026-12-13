@@ -35,6 +35,8 @@ release mentions the source tag/commit for traceability.
 - The lexicon file and sidecar transcripts are part of the run key, and orphan clip rows of an interrupted selection are cleared instead of being duplicated.
 - Failed clips no longer get a caption sidecar or an "output" log line.
 - Cgroup files are read as UTF-8 and the preview background image is closed deterministically.
+- A low-RAM machine no longer aborts a run that a subtitle, sidecar or cached transcript can serve: a failed Whisper-model resolution is logged and the transcript source decides.
+- Container memory accounting credits reclaimable page cache (clamped to the cgroup limit), so a warm container no longer looks out of memory: this container went from 71 MB to ~1.8 GB reported usable and Whisper can load again.
 
 ## [4.0.8] — 2026-12-08 20:24:39 UTC (commit `f3865ee`)
 
