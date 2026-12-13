@@ -22,6 +22,7 @@ release mentions the source tag/commit for traceability.
 - Shot snapping is outward-only (a start moves only earlier, an end only later, bounded by the neighbouring sentence edge), so it can no longer cut spoken words.
 - Finalized (padded/snapped) spans are reserved for later scenes and re-checked per edge instead of reverting the whole window.
 - Candidate generation for the transcript tail clamps a segment ending after the media duration instead of dropping the last valid window.
+- A transcript without sentence punctuation retries selection with every segment end as a boundary instead of dropping straight to audio-only selection (which loses text features, titles and the LLM re-rank).
 
 ### Fixed
 

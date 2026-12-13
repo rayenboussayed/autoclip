@@ -292,7 +292,8 @@ least-burdensome bitrate (an unknown bitrate or frame rate always loses), so the
    file may be longer than its video). A sentence boundary is terminal punctuation, a pause >= 0.6 s or the last
    segment (`store.is_boundary`). Above `TEXT_CANDIDATES_CAP` (1000) the pairs are thinned by a time-stratified sample
    (equal quota per time bucket), so every part of the video keeps its share; below it every admissible run is scored.
-   Falls back to `audio_candidates` (windows every 2 s) with a warning when a transcript exists but yields none.
+   Falls back to `audio_candidates` (windows every 2 s, with a warning) when a transcript exists but yields none;
+   before that it retries once with every segment end treated as a boundary (unpunctuated subtitles).
 2. Features are computed **once per kind** as NumPy arrays using prefix sums (O(1) per candidate regardless of window
    length): `audio_features` (energy, variety, pause) + `text_features` (rate, punct, digits, hook, weak_close,
    dangling_open, one per lexicon, `kw`) + a `length` term (distance from the middle of the kind's range). Every

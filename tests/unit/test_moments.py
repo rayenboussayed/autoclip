@@ -546,6 +546,21 @@ def test_audio_only_text_defined_scene_warns(media: Media, pipeline: Any, tmp_pa
     assert picks and "audio fallback" in caplog.text
 
 
+def test_unpunctuated_transcript_retries_with_relaxed_boundaries(
+    media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without sentence punctuation the text is still usable: retry before falling back to audio."""
+    from autoclip.core.models import Segment
+
+    store, cache, info, db = pipeline
+    store.put_segments([Segment(k * 3.0, k * 3.0 + 3.0, "no punctuation here", [], False) for k in range(10)])
+    cfg = make_cfg(media, tmp_path, None, clips={"short": {"count": 1, "min_seconds": 3, "max_seconds": 5}})
+    with caplog.at_level(logging.WARNING, logger="autoclip"):
+        picks = select_moments(media.video, info, store, cache, cfg, "short", db, True)
+    assert picks and picks[0].text  # text mode was recovered, not audio-only
+    assert "retrying with every segment end as a boundary" in caplog.text
+
+
 def test_no_candidates_means_no_moments(media: Media, pipeline: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     too_long: dict[str, Any] = {"clips": {"short": {"min_seconds": 39.5, "max_seconds": 40}}}
     with caplog.at_level(logging.WARNING, logger="autoclip"):

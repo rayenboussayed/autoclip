@@ -24,7 +24,7 @@ AI extra fixed (`dtype=` marked unverified offline).
 - [x] Tail clamp to duration
 - [x] LLM reply hardening (partial/empty/duplicate/non-finite) and prompt context
 - [x] Lexicon + sidecar in `_run_key`; orphan clip rows cleared before fresh selection
-- [ ] Relaxed boundary retry tier for unpunctuated subtitles (future: needs a product decision on fallback semantics)
+- [x] Relaxed boundary retry tier for unpunctuated subtitles
 
 ## T-004: Behavior-preserving refactor
 - [x] `Timeline.map_range` via bisect

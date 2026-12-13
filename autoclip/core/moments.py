@@ -461,9 +461,16 @@ def select_moments(
     segs = store.light_segments() if have_text else []
     cands = text_candidates(segs, kcfg, info.duration)
     text_mode = len(cands) > 0
+    if not text_mode and segs:
+        # A transcript without sentence punctuation (auto captions, some subtitle files) still
+        # carries usable text: retry with every segment end as a boundary before giving up on it.
+        log.warning("no sentence-aligned %s candidates in the transcript; retrying with every segment end as a boundary", kind)
+        segs = [(start, end, text, True) for start, end, text, _boundary in segs]
+        cands = text_candidates(segs, kcfg, info.duration)
+        text_mode = len(cands) > 0
     if not text_mode:
         if segs:
-            log.warning("no sentence-aligned %s candidates in the transcript; falling back to audio-only selection", kind)
+            log.warning("still no %s candidates in the transcript; falling back to audio-only selection", kind)
         cands = audio_candidates(info.duration, kcfg)
     if not len(cands):
         return []
