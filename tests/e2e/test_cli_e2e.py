@@ -110,11 +110,16 @@ def test_manifest_video_renders_short_and_long_clips(
     assert [len(rows) for rows in clips.values()] == [expected["short"], expected["long"]], clips
     expected_total = expected["short"] + expected["long"] + defaults.raw.count  # raw is always exported
     for kind, rows in clips.items():
+        assert rows, kind
+        spans = sorted((float(row["start"]), float(row["end"])) for row in rows)
+        for row, (start, end) in zip(rows, spans, strict=False):
+            trimmed = float(row["trimmed"])
+            assert 0 <= start < end <= info.duration + 1, (kind, row, info.duration)
+            assert 0 < trimmed <= end - start + 0.01, (kind, row)
+        # Rendered windows of one kind never overlap (they may touch at the edges).
+        assert all(before[1] <= after[0] for before, after in zip(spans, spans[1:], strict=False)), (kind, spans)
         clip = rows[0]
         assert clip["scene"] == "best", clip
-        start, end, trimmed = float(clip["start"]), float(clip["end"]), float(clip["trimmed"])
-        assert 0 <= start < end <= info.duration + 1, (kind, clip, info.duration)
-        assert 0 < trimmed <= end - start + 0.01, (kind, clip)
     short, long = clips["short"][0], clips["long"][0]
     from autoclip.core.derive.constants import quality_short_side  # noqa: PLC0415
     from autoclip.core.derive.policy import (  # noqa: PLC0415
