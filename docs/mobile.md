@@ -121,10 +121,11 @@ command line instead.
 ## What CI proves, and what it does not
 
 `.github/workflows/mobile.yml` is set up to build both packages from this source on the
-documented runners and to upload the artifacts. **No successful run is recorded yet**: it was
-written in an environment that has no Android SDK/JDK and no macOS, so both jobs are unverified
-until they run in GitHub Actions. Even a green run proves only that the packages build for the
-documented targets - it does not:
+documented runners and to upload the artifacts. The iOS simulator job has passed on a runner;
+the Android APK job has not yet (each failure so far was an environment/upstream-tool problem,
+recorded in the commit log). It was written in an environment that has no Android SDK/JDK and no
+macOS, so anything beyond a green GitHub run is unverified. Even a green run proves only that
+the packages build for the documented targets - it does not:
 
 - install them on a device, run them, or publish them;
 - configure release signing (an Android keystore, an Apple identity);
