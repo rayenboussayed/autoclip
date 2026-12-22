@@ -84,6 +84,14 @@ command line instead.
   (`28.2.13676358`) - the first NDK whose Clang defaults to 16 KB page-aligned segments, which
   Android 15+ requires. The `ubuntu-24.04` runner image supplies the SDK (`platform-tools`,
   `platforms;android-35`, `build-tools;35.0.0`); the workflow installs and pins only the NDK.
+- The build runs in two phases. `pyside6-android-deploy --init` only generates the
+  deployment files (`buildozer.spec`, jars, recipes); the workflow then pins
+  `android.skip_update = True` in that spec and runs `buildozer android debug` itself - the
+  exact command the tool would run. The tool deletes any `buildozer.spec` before generating a
+  new one (so a pinned spec cannot be committed) and exposes no buildozer settings, and
+  buildozer 1.6.0 resolves the SDK's preview build-tools (`38.0.0-rc2`) to the normalised
+  name `38.0.0rc2`, which `sdkmanager` cannot install; `skip_update` turns that SDK update
+  off, which is safe because the runner image already ships the SDK.
 - The Android PySide6/Shiboken6 wheels come from
   `https://download.qt.io/official_releases/QtForPython/` (`cp310-abi3`), not PyPI; `qtpip` is the
   documented downloader but requires a commercial Qt license. The wheels keep their original
@@ -95,12 +103,15 @@ command line instead.
 
 - Host: macOS with a full Xcode (the `macos-15` runner). The tool only *generates* an Xcode
   project (`mobile/deployment/ios_arm64_simulator/autoclip.xcodeproj`); Xcode builds it (and signs
-  it for a device). The workflow builds the simulator variant unsigned
-  (`CODE_SIGNING_ALLOWED=NO`): no Apple account is assumed, and the app is arm64-simulator
-  (Apple Silicon).
+  it for a device). The workflow builds the simulator variant with ad-hoc signing
+  (`CODE_SIGN_IDENTITY="-"`, `CODE_SIGNING_REQUIRED=NO`): no Apple account or certificate is
+  assumed, and the app is arm64-simulator (Apple Silicon). An *empty* identity breaks the
+  generated script phases, which run `codesign` with `$EXPANDED_CODE_SIGN_IDENTITY` ("The
+  specified item could not be found in the keychain").
 - The iOS wheels are `ios_arm64_simulator` (`cp315`), also from download.qt.io, with their
   original names.
-- The generated project has no shared scheme, so `xcodebuild` addresses the target directly.
+- The generated project has no shared scheme, so `xcodebuild` addresses the target directly
+  (`-derivedDataPath` is refused without a scheme; `CONFIGURATION_BUILD_DIR` pins the output).
 - For a LAN server on iOS, the local-network privacy prompt needs
   `NSLocalNetworkUsageDescription` in `Info.plist`; the deploy tool regenerates the plist on
   every run, so that (like ATS settings and trimming the unused usage strings) is a release step.

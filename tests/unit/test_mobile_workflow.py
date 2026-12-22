@@ -34,6 +34,11 @@ def test_the_android_job_builds_and_collects_the_apk() -> None:
     # buildozer's own error is only in its log, which must survive the run and reach the annotations
     assert "--keep-deployment-files" in android
     assert "buildozer log" in android
+    # the deploy tool deletes any buildozer.spec and exposes no buildozer settings, so the
+    # spec is generated first, the SDK update pinned off, then buildozer's own command runs
+    assert "--init" in android
+    assert "android.skip_update = True" in android
+    assert "python -m buildozer android debug" in android
 
 
 def test_the_android_job_passes_the_mobile_folder_as_the_project() -> None:

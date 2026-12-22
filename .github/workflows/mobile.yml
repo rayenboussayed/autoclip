@@ -102,14 +102,26 @@ jobs:
           # the runner image may export another NDK; the build must use the pinned r28c
           export ANDROID_NDK_HOME="$ANDROID_SDK/ndk/28.2.13676358"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-          # -f answers every prompt (no `yes |`, which would fail under pipefail);
-          # --keep-deployment-files keeps buildozer's own log for the failure report below
-          pyside6-android-deploy -f -v --keep-deployment-files \
+          # -f answers every prompt (no `yes |`, which would fail under pipefail).
+          # Phase 1 writes the deployment files (--init) and keeps them: the tool deletes
+          # any buildozer.spec first, so a pinned spec cannot live in the repository.
+          pyside6-android-deploy -f -v --init --keep-deployment-files \
             --name autoclip \
             --wheel-pyside "$GITHUB_WORKSPACE/wheels/pyside6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
             --wheel-shiboken "$GITHUB_WORKSPACE/wheels/shiboken6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
             --ndk-path "$ANDROID_SDK/ndk/28.2.13676358" \
             --sdk-path "$ANDROID_SDK" 2>&1 | tee deploy.log
+          # --init installs only buildozer; a normal run also installs the rest of
+          # [python] android_packages (cython), which buildozer's p4a needs
+          packages="$(python -c "import configparser; c = configparser.ConfigParser(interpolation=None); c.read('pysidedeploy.spec'); print(c['python']['android_packages'])")"
+          python -m pip install $(printf '%s' "$packages" | tr ',' ' ')
+          # buildozer 1.6.0 resolves the SDK's preview build-tools ("38.0.0-rc2") to the
+          # normalised "38.0.0rc2", which sdkmanager cannot install; its own skip_update
+          # token turns buildozer's SDK update off entirely (the SDK is provisioned above)
+          sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
+          grep -qx 'android.skip_update = True' buildozer.spec
+          # Phase 2: the exact command the deploy tool would run, on the pinned spec
+          python -m buildozer android debug 2>&1 | tee -a deploy.log
       - name: Collect the APK
         # pyside6-android-deploy catches every exception and still exits 0, and buildozer's output
         # folder depends on its configuration: find the APK instead of trusting one path
