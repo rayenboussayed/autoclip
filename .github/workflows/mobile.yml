@@ -102,8 +102,9 @@ jobs:
           # the runner image may export another NDK; the build must use the pinned r28c
           export ANDROID_NDK_HOME="$ANDROID_SDK/ndk/28.2.13676358"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-          # -f answers every prompt (no `yes |`, which would fail under pipefail)
-          pyside6-android-deploy -f -v \
+          # -f answers every prompt (no `yes |`, which would fail under pipefail);
+          # --keep-deployment-files keeps buildozer's own log for the failure report below
+          pyside6-android-deploy -f -v --keep-deployment-files \
             --name autoclip \
             --wheel-pyside "$GITHUB_WORKSPACE/wheels/pyside6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
             --wheel-shiboken "$GITHUB_WORKSPACE/wheels/shiboken6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
@@ -121,6 +122,13 @@ jobs:
             echo "::error file=.github/workflows/mobile.yml::pyside6-android-deploy produced no APK"
             tail -n 40 mobile/deploy.log | while IFS= read -r line; do
               echo "::error file=.github/workflows/mobile.yml::android: ${line//::/ }"
+            done
+            # buildozer's own error lives in its log, which --keep-deployment-files preserved
+            find mobile/.buildozer -name "*.log" 2>/dev/null | while IFS= read -r logfile; do
+              echo "::error file=.github/workflows/mobile.yml::buildozer log ${logfile##*/}"
+              grep -iE "error|exception|failed|missing|not found" "$logfile" | tail -n 30 | while IFS= read -r line; do
+                echo "::error file=.github/workflows/mobile.yml::${line//::/ }"
+              done
             done
             exit 1
           fi

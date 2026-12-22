@@ -31,6 +31,9 @@ def test_the_android_job_builds_and_collects_the_apk() -> None:
     assert "find mobile -maxdepth 2 -name '*.apk'" in android
     assert "-print -quit" in android  # find|head would die of SIGPIPE under pipefail
     assert "artifacts/*.apk" in android
+    # buildozer's own error is only in its log, which must survive the run and reach the annotations
+    assert "--keep-deployment-files" in android
+    assert "buildozer log" in android
 
 
 def test_the_android_job_passes_the_mobile_folder_as_the_project() -> None:
