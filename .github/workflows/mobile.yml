@@ -197,13 +197,16 @@ jobs:
         # The generator writes no shared scheme, so the target is addressed directly (and
         # -derivedDataPath is refused without a scheme); the simulator build needs no signing
         # identity or Apple account. CONFIGURATION_BUILD_DIR pins where the .app lands.
+        # CODE_SIGN_IDENTITY is "-" (ad-hoc), not "": the generated script phases run codesign
+        # with $EXPANDED_CODE_SIGN_IDENTITY, and an empty identity fails with "The specified
+        # item could not be found in the keychain".
         working-directory: mobile
         run: |
           set -euo pipefail
           xcodebuild -project deployment/ios_arm64_simulator/autoclip.xcodeproj \
             -target autoclip -configuration Release -sdk iphonesimulator -arch arm64 \
             CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee xcodebuild.log
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES build 2>&1 | tee xcodebuild.log
       - name: Report the Xcode errors
         # annotations are visible without signing in, the job log is not
         if: failure()

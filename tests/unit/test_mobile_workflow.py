@@ -60,8 +60,10 @@ def test_the_ios_job_generates_and_builds_an_unsigned_simulator_app() -> None:
     assert "test -d deployment/ios_arm64_simulator/autoclip.xcodeproj" in ios
     assert "xcodebuild" in ios
     assert "-sdk iphonesimulator" in ios and "-arch arm64" in ios
-    # no Apple account is assumed: the simulator build must not require signing
-    assert "CODE_SIGNING_ALLOWED=NO" in ios
+    # no Apple account is assumed: ad-hoc signing ("-") needs no certificate or keychain
+    # identity, and an empty identity breaks the generated codesign script phases
+    assert 'CODE_SIGN_IDENTITY="-"' in ios
+    assert "CODE_SIGNING_REQUIRED=NO" in ios
     assert "autoclip.app" in ios
 
 
