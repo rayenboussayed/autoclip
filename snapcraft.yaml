@@ -25,13 +25,21 @@ apps:
   autoclip:
     command: bin/autoclip
     common-id: io.github.rayenboussayed.autoclip
-    extensions: [kde-neon-6]
+    # No kde-neon-6 extension: the PyInstaller bundle ships its own Qt, and the
+    # extension's SDK content snap (kde-qt6-core24-sdk) is published for amd64
+    # only, so an arm64 snap cannot even build with it. The standard desktop
+    # plugs below give a bundled Qt app its display, GL, audio and file access.
     desktop: usr/share/applications/autoclip.desktop
     plugs:
       - home
       - network
       - removable-media
       - audio-playback
+      - desktop
+      - desktop-legacy
+      - x11
+      - wayland
+      - opengl
 
 parts:
   # strict confinement hides the host's and the platform snap's fonts from fonts.font_dirs(); stage our own

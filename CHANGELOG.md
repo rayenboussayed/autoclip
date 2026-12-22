@@ -27,6 +27,7 @@ release mentions the source tag/commit for traceability.
 
 ### Fixed
 
+- The arm64 snap: the `kde-neon-6` extension needs the `kde-qt6-core24-sdk` content snap, which is published for amd64 only, so the `linux-arm64` build job failed before compiling anything. The snap now declares the standard desktop/x11/wayland/opengl/audio plugs instead - the PyInstaller bundle ships its own Qt, which the extension's Qt would have shadowed.
 - The mobile CI jobs: the Android APK job generates the deployment files with `pyside6-android-deploy --init`, pins `android.skip_update` in the generated `buildozer.spec` and runs `buildozer android debug` itself (buildozer 1.6.0 normalises the SDK's preview build-tools `38.0.0-rc2` to `38.0.0rc2`, which `sdkmanager` cannot install); the iOS simulator build signs ad-hoc (`CODE_SIGN_IDENTITY="-"`) instead of with an empty identity, which made the generated `codesign` script phases fail on the keychain.
 - A run that failed with exit code 1 no longer has its "Finished with failures (exit 1)." status immediately overwritten by "Finished.".
 - Stop no longer joins the worker thread on the UI thread (a frozen window for up to one second); the run ends through its queued signals.

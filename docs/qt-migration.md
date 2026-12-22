@@ -59,9 +59,11 @@ would hit App Store rules on downloading/executing code.
   so a bundle without Qt fails the build instead of shipping. Qt's plugins are staged by
   PyInstaller's `hook-PySide6`; on Linux the xcb platform plugin needs the system xcb libraries
   (`libxcb-cursor0`, `libxkbcommon-x11`, ...), which a real desktop has.
-- The snap uses the `kde-neon-6` extension (Qt desktop integration instead of GNOME's); the
-  AppImage `AppRun` exports `QT_PLUGIN_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH` and `LD_LIBRARY_PATH`
-  into the bundled PySide6 so it does not depend on the host's Qt.
+- The snap has no KDE extension: the bundle ships its own Qt, and the extension's
+  `kde-qt6-core24-sdk` content snap is amd64-only (the arm64 snap could not build); it declares
+  the standard desktop/x11/wayland/opengl/audio plugs instead. The AppImage `AppRun` exports
+  `QT_PLUGIN_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH` and `LD_LIBRARY_PATH` into the bundled PySide6 so
+  it does not depend on the host's Qt.
 - Mobile: `pyside6-android-deploy` for an APK/AAB; `pyside6-ios-deploy` generates an Xcode project
   (macOS only, and LGPL/GPL Qt on the App Store is blocked by Apple's DRM terms - a commercial Qt
   license is the usual answer). The thin client these package is `mobile/`; its record is
