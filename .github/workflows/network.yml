@@ -26,6 +26,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
-            libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0
+            libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libfontconfig1 libfreetype6
       # the e2e cases are opt-in and much slower; this job only proves the real downloader API
       - run: AUTOCLIP_NETWORK_TESTS=1 pytest -m "network and not e2e" --no-cov
