@@ -99,7 +99,9 @@ command line instead.
   documented downloader but requires a commercial Qt license. The wheels keep their original
   file names - the tool reads the target architecture out of them.
 - Output: an `.apk` (debug mode; release mode makes an `.aab`), collected into `artifacts/`.
-  The APK is arm64-v8a.
+  The APK is arm64-v8a and carries the project version (`buildozer.spec`'s `version`, which the
+  workflow sets from `pyproject.toml`; buildozer's template default is `0.1`) - the version is
+  part of the APK's file name.
 
 ### iOS (`pyside6-ios-deploy`)
 
@@ -124,10 +126,19 @@ command line instead.
 uploads the artifacts. Both jobs have passed on GitHub runners: the iOS simulator app and the
 Android APK (arm64-v8a debug, 163 MB, ~9 min). Getting the Android job green needed two
 environment/upstream fixes, both recorded in the workflow: buildozer 1.6.0 cannot install the
-SDK's preview build-tools, and libffi's `autogen.sh` needs `libltdl-dev`. Even a green run proves
-only that the packages build for the documented targets - it does not:
+SDK's preview build-tools, and libffi's `autogen.sh` needs `libltdl-dev`.
 
-- install them on a device, run them, or publish them;
+The workflow is also **reusable** (`workflow_call`): `build.yml` calls it on release runs and manual
+dispatches, and its `release` job attaches the APK and `autoclip-ios-simulator.zip` (the `.app`,
+zipped because an app bundle is a directory tree) to the GitHub release next to the desktop
+packages, with both files covered by `SHA256SUMS`. A release does not publish when the mobile build
+fails. The phone artifacts must be built in the same run as the release because workflow artifacts
+cannot cross runs.
+
+Even a green run proves only that the packages build for the documented targets - it does not:
+
+- install them on a device, run them, or publish them to an app store (the GitHub release carries
+  the files; it is not an install path);
 - configure release signing (an Android keystore, an Apple identity);
 - inspect the package contents (the APK being arm64-v8a and the thin client being the only
   bundled code are construction arguments, not something the workflow checks);

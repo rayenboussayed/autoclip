@@ -214,7 +214,7 @@ pyproject.toml    deps, ruff, mypy(strict), pytest(+coverage gate, `network` mar
 .github/workflows/pr-gate.yml  pull-request gate: ci checks, all OS builds, and Docker smoke build
 .github/workflows/network.yml  weekly (and manual) real-platform downloader tests
 .github/workflows/e2e.yml      manual command-line end-to-end runs (results uploaded as an artifact)
-.github/workflows/mobile.yml   Android APK (ubuntu, JDK 17 + SDK + NDK r28c) and iOS simulator app (macos-15, Xcode) on mobile/ or workflow changes, or manually
+.github/workflows/mobile.yml   Android APK (ubuntu, JDK 17 + SDK + NDK r28c) and iOS simulator app (macos-15, Xcode) on mobile/ or workflow changes, or manually; build.yml calls it on release runs and attaches both to the release
 ```
 
 ### Import layers (no cycles - keep it this way)
@@ -933,4 +933,4 @@ A short index; the reasoned record with evidence and rejected options lives in `
 - **D-006** - Audio-only scenes with fewer than two weighted features blend a signed energy fallback and log a warning.
 - **D-007** - A partial LLM reply never invents scores: omitted candidates keep `llm_score=None` and their heuristic term.
 - **D-008** - The desktop app is Qt (PySide6-Essentials, Qt Widgets) with `fields.py`/`session.py` kept toolkit-free; mobile is a future thin Qt Quick client over the server, never the engine on a phone. Record: `docs/qt-migration.md`.
-- **D-009** - The mobile thin client is Qt Widgets in a separate deployment root, `mobile/` (`main.py` + the `autoclip_mobile` package), packaged by `.github/workflows/mobile.yml` with `pyside6-android-deploy` (Android APK) and `pyside6-ios-deploy` + `xcodebuild` (iOS simulator app) - the jobs are set up but have not run in CI yet; it depends on PySide6 and the stdlib only, and it supersedes D-008's "future Qt Quick client" (Qt Quick stays a future UX upgrade). The picked file is copied into app storage because Android returns `content://` URIs and iOS security-scoped URLs. Record: `docs/mobile.md`.
+- **D-009** - The mobile thin client is Qt Widgets in a separate deployment root, `mobile/` (`main.py` + the `autoclip_mobile` package), packaged by `.github/workflows/mobile.yml` with `pyside6-android-deploy` (Android APK) and `pyside6-ios-deploy` + `xcodebuild` (iOS simulator app) - both jobs have passed in CI and `build.yml` calls the workflow on release runs, so the APK and the iOS app ship with the release; it depends on PySide6 and the stdlib only, and it supersedes D-008's "future Qt Quick client" (Qt Quick stays a future UX upgrade). The picked file is copied into app storage because Android returns `content://` URIs and iOS security-scoped URLs. Record: `docs/mobile.md`.

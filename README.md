@@ -333,9 +333,11 @@ launches; the password never is. The server must listen on an address the phone 
 
 `.github/workflows/mobile.yml` builds both packages in CI - an **Android APK**
 (`pyside6-android-deploy` on Ubuntu, JDK 17 + Android SDK + NDK r28c) and an **iOS simulator app**
-(`pyside6-ios-deploy` then an unsigned `xcodebuild` on a macOS runner). No successful run is recorded
-yet, and neither package was built in this environment; see `docs/mobile.md` for the details, the
-limits and what CI does not verify (a device install, signing, App Store distribution).
+(`pyside6-ios-deploy` then an unsigned `xcodebuild` on a macOS runner). Both jobs have passed on
+GitHub runners, and a release run builds them too: `build.yml` calls the reusable workflow and the
+release carries the APK and `autoclip-ios-simulator.zip` next to the desktop packages. Neither
+package was built in this environment; see `docs/mobile.md` for the details, the limits and what CI
+does not verify (a device install, signing, App Store distribution).
 
 ## Where the work runs
 
@@ -497,7 +499,7 @@ Python 3.12/3.13 matrix, plus the Linux memory-regression benchmarks - and the b
 therefore the release) only starts when every one of those jobs passes on this commit; if any leg is
 red, no build runs and no release is created; if an installer smoke test fails, the release still does
 not publish. It then builds all five targets and creates the tag
-and the release - a `.tar.gz` per Linux and macOS target, `.zip` for Windows, plus the AppImage and the snap of the two Linux targets. On success the release is proven only on linux-x64 and windows-x64 (the installer smoke tests); the other archives are built and checksummed but never installed or run on their own platforms. Every push to `main` runs
+and the release - a `.tar.gz` per Linux and macOS target, `.zip` for Windows, plus the AppImage and the snap of the two Linux targets, and the Android APK and the iOS simulator app (zipped) when the mobile workflow passed. On success the release is proven only on linux-x64 and windows-x64 (the installer smoke tests); the other archives are built and checksummed but never installed or run on their own platforms. Every push to `main` runs
 the whole pipeline - ci matrix, benchmarks, the five OS builds and the installer smokes -
 but publishes nothing; only a version bump publishes. A pull request that
 touches the build still builds, without releasing. There is no human approval gate on the release

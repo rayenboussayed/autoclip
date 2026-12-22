@@ -6,6 +6,14 @@ release mentions the source tag/commit for traceability.
 
 ## [Unreleased]
 
+### Added
+
+- The release build includes the phone apps: `build.yml` calls the reusable `mobile.yml` on release runs (and manual dispatches) and the `release` job attaches the Android APK and `autoclip-ios-simulator.zip` to the GitHub release next to the desktop packages, both covered by `SHA256SUMS`; a failed mobile build stops the publish.
+
+### Changed
+
+- The Android APK carries the project version: the workflow pins `buildozer.spec`'s `version` from `pyproject.toml` (buildozer's template default was `0.1`), and the version is part of the APK's file name.
+
 ## [4.1.0] — 2026-12-22 10:38:53 UTC (commit `8784252`)
 
 ### Added

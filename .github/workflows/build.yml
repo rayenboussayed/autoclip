@@ -131,6 +131,17 @@ jobs:
     if: needs.check.outputs.build == 'true'
     uses: ./.github/workflows/ci.yml
 
+  # The phone apps are release artifacts too: they are built only for a release run (or a manual
+  # dispatch), inside THIS run, because workflow artifacts cannot cross runs and `release` has to
+  # download them from its own run.
+  mobile:
+    name: mobile
+    needs: check
+    if: needs.check.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/mobile.yml
+    permissions:
+      contents: read
+
   # Linux-only memory-regression benchmarks; the matrix legs enforce the rest of the pipeline.
   memory:
     name: memory-regression
@@ -307,8 +318,9 @@ jobs:
     name: release
     # the installer smoke (linux-x64 + windows-x64) re-packages the same build output and proves the
     # install path before publish; it is NOT byte-identical to the published archives. Runs after build.
-    needs: [check, build, installers]
-    if: needs.check.outputs.release == 'true' && needs.installers.result == 'success'
+    # mobile is a must: a release without the phone apps does not publish.
+    needs: [check, build, installers, mobile]
+    if: needs.check.outputs.release == 'true' && needs.installers.result == 'success' && needs.mobile.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -331,6 +343,14 @@ jobs:
               *-packages)
                 cp "$dir"/* "$here"/
                 ;;
+              autoclip-android-apk)
+                # a debug APK, versioned by the project version: store publishing is future work
+                cp "$dir"/*.apk "$here"/
+                ;;
+              autoclip-ios-simulator)
+                # an .app is a directory tree: one zip keeps it a single downloadable asset
+                (cd "$dir" && zip -qry "$here/autoclip-ios-simulator.zip" autoclip.app)
+                ;;
               *-windows-*)
                 # install.ps1 downloads autoclip-windows-x64.zip
                 (cd "$dir" && zip -qr "$here/$name.zip" autoclip)
@@ -343,7 +363,7 @@ jobs:
           done
           # both installers verify the archive against SHA256SUMS; ship the scripts themselves too
           cp install.sh install.ps1 "$here"/
-          (cd "$here" && for f in *.tar.gz *.zip *.AppImage *.snap install.sh install.ps1; do [ -e "$f" ] && sha256sum "$f"; done > SHA256SUMS)
+          (cd "$here" && for f in *.tar.gz *.zip *.AppImage *.snap *.apk install.sh install.ps1; do [ -e "$f" ] && sha256sum "$f"; done > SHA256SUMS)
           ls -la release
       - name: Assert both snaps made it into the release folder
         run: |
@@ -352,6 +372,16 @@ jobs:
           count=$(find release -maxdepth 1 -name '*.snap' | wc -l)
           if [ "${count:-0}" -ne 2 ]; then
             echo "::error file=snapcraft.yaml::expected exactly 2 .snap files (linux amd64 + arm64) in the release folder, found ${count:-0}"
+            exit 1
+          fi
+      - name: Assert the phone apps made it into the release folder
+        run: |
+          set -euo pipefail
+          # the APK and the iOS zip are release assets (a must): a missing artifact would otherwise
+          # only be noticed after publishing
+          count=$(find release -maxdepth 1 -name '*.apk' | wc -l)
+          if [ "${count:-0}" -lt 1 ] || [ ! -e release/autoclip-ios-simulator.zip ]; then
+            echo "::error file=.github/workflows/mobile.yml::the release folder needs the Android APK and the iOS simulator zip (APK files: ${count:-0})"
             exit 1
           fi
       - name: Attest the release assets

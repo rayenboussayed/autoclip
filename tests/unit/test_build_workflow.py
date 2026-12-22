@@ -115,8 +115,22 @@ def test_every_commit_builds_the_gate() -> None:
     check = _job("check")
     assert "BUILD=false" not in check
     assert "EXISTS=false" in check  # the release-only decision still keys off the tag, not the build
+
+
+def test_the_release_builds_the_phone_apps() -> None:
+    """The APK and the iOS app are release assets: the same run builds them and publishes."""
+    mobile = _job("mobile")
+    assert "uses: ./.github/workflows/mobile.yml" in mobile
+    # a release run (or a manual dispatch, which is how the wiring is exercised without a release)
+    assert "needs.check.outputs.release == 'true'" in mobile
+    assert "github.event_name == 'workflow_dispatch'" in mobile
     release = _job("release")
-    assert "if: needs.check.outputs.release == 'true' && needs.installers.result == 'success'" in release
+    assert "needs: [check, build, installers, mobile]" in release
+    # downloaded as directories under artifacts/: each mobile artifact needs its own branch
+    assert "autoclip-android-apk)" in release
+    assert "autoclip-ios-simulator)" in release
+    assert "*.apk" in release  # the APK is covered by SHA256SUMS like the desktop packages
+    assert "Assert the phone apps" in release  # a missing phone build stops the publish
 
 
 def test_the_appimagetool_download_is_pinned() -> None:
@@ -161,7 +175,9 @@ def test_the_pr_gate_runs_the_same_legs_as_ci_yml() -> None:
 
 
 def test_the_release_and_installers_need_check_and_build() -> None:
-    """The release is three hops away from the gate, and it waits for the installer smoke."""
-    assert "needs: [check, build, installers]" in _job("release")
-    assert "if: needs.check.outputs.release == 'true' && needs.installers.result == 'success'" in _job("release")
+    """The release is several hops away from the gate, and it waits for the installers and the phone apps."""
+    assert "needs: [check, build, installers, mobile]" in _job("release")
+    assert "if: needs.check.outputs.release == 'true' && needs.installers.result == 'success' && needs.mobile.result == 'success'" in _job(
+        "release"
+    )
     assert "needs: [check, build]" in _job("installers")

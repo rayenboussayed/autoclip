@@ -89,6 +89,20 @@ def test_the_mobile_wheels_come_from_download_qt_io() -> None:
     assert "PySide6==$QT_VERSION" in WORKFLOW
 
 
+def test_the_mobile_workflow_is_reusable_from_the_release_build() -> None:
+    """build.yml calls it as a job: without workflow_call GitHub rejects the caller."""
+    assert "\n  workflow_call:\n" in WORKFLOW
+
+
+def test_the_apk_carries_the_project_version() -> None:
+    """buildozer's template version is 0.1; the APK is a release asset named after its version."""
+    android = _job("android")
+    assert 'tomllib.load(open("../pyproject.toml", "rb"))' in android
+    assert 'sed -i "s/^version = .*/version = $VERSION/" buildozer.spec' in android
+    # a silent miss would ship 0.1 again: the pin is checked, like the skip_update one
+    assert 'grep -qx "version = $VERSION" buildozer.spec' in android
+
+
 def test_the_mobile_workflow_runs_itself_and_mobile_changes() -> None:
     assert "workflow_dispatch" in WORKFLOW
     assert WORKFLOW.count('- "mobile/**"') == 2  # push and pull_request

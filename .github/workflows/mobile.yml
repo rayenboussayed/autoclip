@@ -6,6 +6,9 @@ name: mobile
 # Xcode builds and signs it. Only the thin client is bundled: both tools take the folder around the
 # entry point as the project, so the engine never enters the phone app.
 on:
+  # build.yml calls this workflow on release runs: workflow artifacts belong to the run that
+  # uploads them, so the phone apps must be built by the same run the release job publishes from
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
@@ -120,6 +123,11 @@ jobs:
           # token turns buildozer's SDK update off entirely (the SDK is provisioned above)
           sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
           grep -qx 'android.skip_update = True' buildozer.spec
+          # buildozer's template version is 0.1: the APK is a release artifact and must carry the
+          # project version (it is also part of its file name)
+          VERSION="$(python -c 'import tomllib; print(tomllib.load(open("../pyproject.toml", "rb"))["project"]["version"])')"
+          sed -i "s/^version = .*/version = $VERSION/" buildozer.spec
+          grep -qx "version = $VERSION" buildozer.spec
           # Phase 2: the exact command the deploy tool would run, on the pinned spec
           python -m buildozer android debug 2>&1 | tee -a deploy.log
       - name: Collect the APK
