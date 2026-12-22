@@ -120,12 +120,12 @@ command line instead.
 
 ## What CI proves, and what it does not
 
-`.github/workflows/mobile.yml` is set up to build both packages from this source on the
-documented runners and to upload the artifacts. The iOS simulator job has passed on a runner;
-the Android APK job has not yet (each failure so far was an environment/upstream-tool problem,
-recorded in the commit log). It was written in an environment that has no Android SDK/JDK and no
-macOS, so anything beyond a green GitHub run is unverified. Even a green run proves only that
-the packages build for the documented targets - it does not:
+`.github/workflows/mobile.yml` builds both packages from this source on the documented runners and
+uploads the artifacts. Both jobs have passed on GitHub runners: the iOS simulator app and the
+Android APK (arm64-v8a debug, 163 MB, ~9 min). Getting the Android job green needed two
+environment/upstream fixes, both recorded in the workflow: buildozer 1.6.0 cannot install the
+SDK's preview build-tools, and libffi's `autogen.sh` needs `libltdl-dev`. Even a green run proves
+only that the packages build for the documented targets - it does not:
 
 - install them on a device, run them, or publish them;
 - configure release signing (an Android keystore, an Apple identity);

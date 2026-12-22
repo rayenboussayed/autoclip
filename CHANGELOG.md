@@ -12,7 +12,7 @@ release mentions the source tag/commit for traceability.
 - `core.io.split_csv`: one CSV/list splitter shared by the desktop form, the command line and the server CORS list.
 - `pytest-qt` in the `dev` extra; Qt widget tests run on the offscreen platform plugin, so they need no display.
 - The mobile thin client (`mobile/`): a PySide6 window that uploads a video to the server, follows the job and downloads the result ZIP. It depends on PySide6 and the standard library only (the engine cannot run on a phone), streams both directions and copies picked files into app storage first (`content://` URIs on Android, security-scoped URLs on iOS).
-- `.github/workflows/mobile.yml`: workflow jobs that build an Android APK (`pyside6-android-deploy`, JDK 17 + Android SDK/NDK r28c) and an iOS simulator app (`pyside6-ios-deploy` + `xcodebuild` on macOS). The iOS simulator job has passed; the Android APK job is still being brought up.
+- `.github/workflows/mobile.yml`: workflow jobs that build an Android APK (`pyside6-android-deploy`, JDK 17 + Android SDK/NDK r28c) and an iOS simulator app (`pyside6-ios-deploy` + `xcodebuild` on macOS). Both jobs have passed on GitHub runners: the arm64-v8a debug APK and the simulator app are uploaded as artifacts.
 - `docs/mobile.md`: the mobile record (why a thin client, layout, file access, packaging, what CI does not prove).
 
 ### Changed
