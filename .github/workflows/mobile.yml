@@ -42,7 +42,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"  # python-for-android requires exactly JDK 17
@@ -103,12 +103,12 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_SDK/ndk/28.2.13676358"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
           # -f answers every prompt (no `yes |`, which would fail under pipefail)
-          pyside6-android-deploy -f \
+          pyside6-android-deploy -f -v \
             --name autoclip \
             --wheel-pyside "$GITHUB_WORKSPACE/wheels/pyside6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
             --wheel-shiboken "$GITHUB_WORKSPACE/wheels/shiboken6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
             --ndk-path "$ANDROID_SDK/ndk/28.2.13676358" \
-            --sdk-path "$ANDROID_SDK"
+            --sdk-path "$ANDROID_SDK" 2>&1 | tee deploy.log
       - name: Collect the APK
         # pyside6-android-deploy catches every exception and still exits 0, and buildozer's output
         # folder depends on its configuration: find the APK instead of trusting one path
@@ -116,7 +116,14 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           apk="$(find mobile -maxdepth 2 -name '*.apk' -not -path '*/.buildozer/*' -print -quit)"
-          [ -n "$apk" ]
+          if [ -z "$apk" ]; then
+            # annotations are visible without signing in, the job log is not
+            echo "::error file=.github/workflows/mobile.yml::pyside6-android-deploy produced no APK"
+            tail -n 40 mobile/deploy.log | while IFS= read -r line; do
+              echo "::error file=.github/workflows/mobile.yml::android: ${line//::/ }"
+            done
+            exit 1
+          fi
           cp "$apk" artifacts/
           ls -lh artifacts
       - name: Upload the APK
@@ -187,7 +194,15 @@ jobs:
           xcodebuild -project deployment/ios_arm64_simulator/autoclip.xcodeproj \
             -target autoclip -configuration Release -sdk iphonesimulator -arch arm64 \
             -derivedDataPath build CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee xcodebuild.log
+      - name: Report the Xcode errors
+        # annotations are visible without signing in, the job log is not
+        if: failure()
+        working-directory: mobile
+        run: |
+          grep -E "error:|Error:" xcodebuild.log | head -n 20 | while IFS= read -r line; do
+            echo "::error file=.github/workflows/mobile.yml::ios: ${line//::/ }"
+          done || true
       - name: Check the app bundle exists
         run: ls -ld mobile/build/Release-iphonesimulator/autoclip.app
       - name: Upload the simulator app

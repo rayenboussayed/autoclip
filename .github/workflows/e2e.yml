@@ -26,7 +26,7 @@ jobs:
       - run: pip install -e ".[dev]"
       # download.time_range is handed to yt-dlp only when a real ffmpeg and ffprobe are on PATH
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0
       # the persistent download cache shared by every run (deeper levels reuse the earlier originals)
       - name: Restore download cache
         uses: actions/cache@v4

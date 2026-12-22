@@ -146,6 +146,13 @@ jobs:
       - run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
+      - name: Install the Qt runtime libraries
+        # pytest-qt imports QtGui at startup of EVERY pytest run, so the libraries are needed
+        # even though no memory test uses Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0
       - name: Memory-regression benchmarks
         run: env AUTOCLIP_MEMORY_TESTS=1 pytest tests/memory --no-cov
 
