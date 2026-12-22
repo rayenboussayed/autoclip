@@ -186,14 +186,15 @@ jobs:
           # the tool swallows its own failures and exits 0: the project is the result
           test -d deployment/ios_arm64_simulator/autoclip.xcodeproj
       - name: Build the simulator app (unsigned)
-        # The generator writes no shared scheme, so the target is addressed directly; the
-        # simulator build needs no signing identity or Apple account.
+        # The generator writes no shared scheme, so the target is addressed directly (and
+        # -derivedDataPath is refused without a scheme); the simulator build needs no signing
+        # identity or Apple account. CONFIGURATION_BUILD_DIR pins where the .app lands.
         working-directory: mobile
         run: |
           set -euo pipefail
           xcodebuild -project deployment/ios_arm64_simulator/autoclip.xcodeproj \
             -target autoclip -configuration Release -sdk iphonesimulator -arch arm64 \
-            -derivedDataPath build CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee xcodebuild.log
       - name: Report the Xcode errors
         # annotations are visible without signing in, the job log is not
