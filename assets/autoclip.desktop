@@ -9,3 +9,4 @@ Categories=AudioVideo;Video;AudioVideoEditing;
 Keywords=video;clip;clips;shorts;reels;tiktok;youtube;highlights;
 Terminal=false
 StartupNotify=true
+StartupWMClass=autoclip

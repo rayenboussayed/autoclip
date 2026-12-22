@@ -407,7 +407,7 @@ class DownloadCfg(Section):
         return self
 
 
-def _default_output_dir(system: str | None = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str:
+def default_output_dir(system: str | None = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str:
     """The output folder when none is given: the platform's Videos/Movies folder plus ``clips``."""
     system = system or platform.system()
     env = os.environ if env is None else env
@@ -425,7 +425,7 @@ class Config(Section):
     """The whole configuration file."""
 
     input: list[str] = field(default_factory=lambda: ["input.mp4"])  # files, glob patterns or http(s) URLs
-    output_dir: str = field(default_factory=_default_output_dir)  # one sub-folder per video is created inside
+    output_dir: str = field(default_factory=default_output_dir)  # one sub-folder per video is created inside
     mode: Literal["performance", "resources", "balance"] = "balance"  # internal: the engine sets this (see to_config)
     quality: Literal["high", "medium", "low"] = "high"  # internal: the engine sets this (see to_config)
     download: DownloadCfg = field(default_factory=DownloadCfg)
@@ -609,7 +609,7 @@ class FileConfig(Section):
         )
         return Config(
             input=list(self.input if ov.input is None else ov.input),
-            output_dir=ov.output_dir or _default_output_dir(),
+            output_dir=ov.output_dir or default_output_dir(),
             mode=auto_mode_name,
             quality=auto_quality_tier,
             download=download,

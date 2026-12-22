@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .. import __version__
+from ..core.io import split_csv
 from .config import get_settings
 from .progress import progress_manager
 from .routers import api, view
@@ -71,7 +72,7 @@ def create_app() -> FastAPI:
     hidden = {"docs_url": None, "redoc_url": None, "openapi_url": None} if settings.auth_enabled else {}
     app = FastAPI(title="autoclip server", version=__version__, lifespan=lifespan, **hidden)  # type: ignore[arg-type]
     # Same-origin by default: no CORS headers at all unless the operator opts in with an explicit list
-    allowed = [origin.strip() for origin in settings.cors_allow_origins.split(",") if origin.strip()]
+    allowed = split_csv(settings.cors_allow_origins)
     if allowed:
         if "*" in allowed:
             app.add_middleware(

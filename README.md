@@ -14,7 +14,7 @@ python -m autoclip.app                 # the desktop app (same options, explaine
 
 ## The desktop app
 
-`python -m autoclip.app` opens a native window (Tk, the look of your system) with **every option of
+`python -m autoclip.app` opens a native window (Qt Widgets, the look of your system) with **every option of
 the config file**:
 
 - four config tabs - *Videos*, *Clips*, *Download*, *AI* - each option with a one-line summary under it,
@@ -29,13 +29,12 @@ the config file**:
   a missing file is fine - the built-in defaults are kept in memory (no dialog, nothing written) until
   you press *Save config*, *Save as...* or *Run*; a broken config resets the form to the defaults
   without overwriting the file;
-- drag video files onto the **Videos** list to add them (when `tkinterdnd2` is installed; otherwise the
-  *Add videos...* button does the same), and drag the divider above the log: every pane keeps between
-  20% and 80% of the height, so no section can be squeezed away, and the action buttons at the bottom
-  are a little taller than the platform default so they are easy to hit;
+- drag video files onto the **Videos** list to add them (native Qt drag and drop; the
+  *Add videos...* button does the same), and drag the dividers: no pane can be collapsed
+  away and every pane keeps a usable minimum height;
 - *Copy error* and *Copy log* in the log header put the last error (or the whole log) on the clipboard;
-- `AUTOCLIP_DEBUG=1` makes an unexpected window error print its traceback, close the window and
-  re-raise it (the default keeps Tk's error dialog).
+- `AUTOCLIP_DEBUG=1` makes an unexpected window error print its traceback and exit with status 1,
+  so a test fails (the default shows the error in a dialog and the window keeps running).
 
 The app and the command line share the same engine and the same config file - what the window builds
 is exactly what `python -m autoclip config.json` would run.
@@ -313,6 +312,30 @@ the server behind HTTPS when it is reachable from outside — `?token=` prints t
 logs). `docker-compose.yml` mounts two named volumes, binds the container to the loopback interface only by
 default, and reads the same variables. To expose the API on the network, set `HOST` to a LAN IP or `0.0.0.0`
 and configure both `AUTH_USERNAME` and `AUTH_PASSWORD` — without them, the server refuses to start.
+
+## The mobile app (Android and iOS)
+
+The engine cannot run on a phone - ctranslate2, OpenCV and torch have no mobile wheels, and moviepy needs
+`subprocess`, which Android and iOS forbid - so the mobile product is a **thin client of the HTTP server**:
+pick a video, upload it, follow the job, download the ZIP with the clips. It lives in `mobile/` and
+depends on PySide6 and the standard library only; the server does all the work.
+
+```bash
+python mobile/main.py        # the same window runs on the desktop (needs the gui extra)
+```
+
+The server address (and optional HTTP Basic credentials) is typed in the window and remembered between
+launches; the password never is. The server must listen on an address the phone can reach
+(`HOST=0.0.0.0`) and, for anything but loopback, both auth variables - see `docs/mobile.md`.
+`http` works but sends the video and the password unencrypted; the client verifies TLS certificates with
+`https`. The picked video is copied into the app's own storage first, because Android hands back
+`content://` URIs and iOS security-scoped URLs that a plain file path cannot read.
+
+`.github/workflows/mobile.yml` builds both packages in CI - an **Android APK**
+(`pyside6-android-deploy` on Ubuntu, JDK 17 + Android SDK + NDK r28c) and an **iOS simulator app**
+(`pyside6-ios-deploy` then an unsigned `xcodebuild` on a macOS runner). No successful run is recorded
+yet, and neither package was built in this environment; see `docs/mobile.md` for the details, the
+limits and what CI does not verify (a device install, signing, App Store distribution).
 
 ## Where the work runs
 
@@ -604,7 +627,7 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release-by-release notes. The current cod
 
 ```bash
 pip install -e ".[dev]"
-ruff check . && ruff format --check . && mypy autoclip tests tools
+ruff check . && ruff format --check . && mypy autoclip mobile tests tools
 pytest            # fails below 100% branch coverage (currently 100%); real ffmpeg, real worker processes
 pre-commit install   # the same checks on every commit (ruff, mypy and the test suite)
 ```
@@ -668,7 +691,7 @@ The package has four parts:
 autoclip/
   core/   the engine: config, media, audio, transcript, moments, captions, render, runner, store
   cli/    the command line: python -m autoclip config.json
-  app/    the desktop app:  python -m autoclip.app   (Tk, native look)
+  app/    the desktop app:  python -m autoclip.app   (Qt Widgets, native look)
   server/ the optional HTTP/WebSocket service: python -m autoclip.server
 ```
 

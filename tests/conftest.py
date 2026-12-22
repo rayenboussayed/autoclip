@@ -20,6 +20,10 @@ from autoclip.core.media import ffmpeg_exe
 
 from .support import SR, Media, _segments, _srt_time, make_cfg
 
+# Qt widget tests run without a display: the offscreen platform plugin needs no X server.
+# Set before any QApplication exists (pytest-qt creates it when the first test asks for qtbot).
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 
 @pytest.fixture(autouse=True)
 def _hermetic_output_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

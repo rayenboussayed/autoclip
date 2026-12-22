@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from autoclip.app.session import PipelineHandle, cancel_pipeline, run_pipeline
+from autoclip.app.session import run_pipeline
 from autoclip.core.events import CancelToken
 from tests.support import install_stub_whisper, make_cfg, write_config
 
@@ -35,56 +35,26 @@ def test_run_pipeline_bad_config(tmp_path: Path) -> None:
     assert any("error:" in line for line in lines)
 
 
-def test_cancel_pipeline_handle() -> None:
-    import threading
+def test_run_pipeline_cancelled_is_a_clean_stop(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user cancellation is reported as a stop, not as an error with a traceback."""
+    from autoclip.app import session
+    from autoclip.core.events import Cancelled
 
-    h = PipelineHandle(
-        cancel=CancelToken(),
-        thread=threading.Thread(target=lambda: None),
-    )
-    h.thread.start()
-    h.thread.join()
-    cancel_pipeline(h)
-    assert h.cancel.cancelled is True
-    assert h.done is True
-
-
-def test_queue_handler_init() -> None:
-    import queue
-
-    from autoclip.app.session import _QueueHandler
-
-    handler = _QueueHandler(queue.Queue())
-    assert handler.queue is not None
+    install_stub_whisper(monkeypatch, media, {}, cuda=0)
+    lines: list[str] = []
+    path = write_config(tmp_path, media, inputs=[str(media.video)])
+    monkeypatch.setattr(session, "_drive_batch", lambda *a, **k: (_ for _ in ()).throw(Cancelled("cancelled")))
+    assert session.run_pipeline(path, cancel=CancelToken(), on_line=lines.append) == 1
+    assert lines[-1] == "stopped."
 
 
 def test_run_pipeline_and_stop_without_a_cancel_token(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from autoclip.app.session import stop_pipeline
     from autoclip.core.events import CancelToken
 
     install_stub_whisper(monkeypatch, media, {}, cuda=0)
     monkeypatch.setenv("AUTOCLIP_OUTPUT_DIR", str(tmp_path / "out-off"))
     path = write_config(tmp_path, media, inputs=[str(media.video)])
     assert run_pipeline(path, cancel=CancelToken(), on_line=lambda line: None) == 0
-
-    class NoCancel:
-        pass
-
-    from typing import cast
-
-    from autoclip.app.session import PipelineHandle
-
-    stop_pipeline(cast(PipelineHandle, NoCancel()))  # nothing to cancel: must not raise
-
-
-def test_resolve_log_file_returns_a_path(tmp_path: Path) -> None:
-    from autoclip.app.session import _resolve_log_file
-    from autoclip.core.config import Config
-
-    cfg = Config(output_dir=str(tmp_path))
-    path = _resolve_log_file(cfg)
-    assert path.parent.name == "logs"
-    assert path.with_suffix("").name.startswith("autoclip_")
 
 
 def test_run_pipeline_logging_enabled(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,30 +155,6 @@ def test_run_pipeline_runbatch_config_error(media: Any, tmp_path: Path, monkeypa
     assert code == 2
 
 
-def test_stop_pipeline_with_cancel() -> None:
-    import threading
-
-    from autoclip.app.session import PipelineHandle, stop_pipeline
-    from autoclip.core.events import CancelToken
-
-    handle = PipelineHandle(cancel=CancelToken(), thread=threading.Thread(target=lambda: None))
-    handle.thread.start()
-    handle.thread.join()
-    stop_pipeline(handle)
-
-
-def test_stop_pipeline_without_cancel() -> None:
-    import threading
-
-    from autoclip.app.session import PipelineHandle, stop_pipeline
-    from autoclip.core.events import CancelToken
-
-    handle = PipelineHandle(cancel=CancelToken(), thread=threading.Thread(target=lambda: None))
-    handle.thread.start()
-    stop_pipeline(handle)
-    assert handle.done is True
-
-
 def test_run_pipeline_empty_result(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_stub_whisper(monkeypatch, media, {}, cuda=0)
     lines: list[str] = []
@@ -238,7 +184,7 @@ def test_flatten_and_unflatten_round_trip() -> None:
 
 
 def test_split_csv_trims_and_drops_empty_items() -> None:
-    from autoclip.app.session import split_csv
+    from autoclip.core.io import split_csv
 
     assert split_csv(" a, b ,,c\nd ") == ["a", "b", "c", "d"]
     assert split_csv("") == []

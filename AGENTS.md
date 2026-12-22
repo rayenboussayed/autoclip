@@ -17,7 +17,7 @@ render (enhance audio, cut pauses/fillers, layout, burn captions, encode on GPU 
   are the local Ollama, and three one-time downloads: the Whisper model, the sherpa ONNX enhancer and Stable-Diffusion
   weights, all SHA-256-verifiable and automatic).
 * Runs on Linux, macOS and Windows, Python >= 3.12. No system ffmpeg required.
-* Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Tk) and `server` (the optional
+* Four parts: `core` (the engine), `cli` (the command line), `app` (the desktop app, Qt) and `server` (the optional
   FastAPI/WebSocket service).
 * Version 4.0.9 (see `pyproject.toml`, `autoclip/__init__.py` and `snapcraft.yaml`). ~14,600 lines of
   package code across `core`/`cli`/`app`/`server`, ~23,400 lines of tests (100% statement + branch coverage).
@@ -45,7 +45,7 @@ python tools/make_appimage.py                   # the AppImage (Linux) from that
 sudo snapcraft --destructive-mode               # the snap (Linux) from that build (needs root)
 pre-commit install                              # ruff, mypy and the test suite on every commit
 ruff check . && ruff format --check .          # lint + format (line length 140)
-mypy autoclip tests tools                       # strict typing, tests and tools included
+mypy autoclip mobile tests tools                       # strict typing, tests and tools included
 vulture                                        # dead code (80%+ confidence; uses [tool.vulture])
 deptry .                                      # dependency hygiene (uses [tool.deptry])
 pytest                                         # offline unit suite; FAILS if branch coverage < 100%
@@ -63,7 +63,7 @@ mypy/vulture/deptry/lint/format-check/test, no network), `make lint`, `make form
 and `make deptry`. Use `PYTHON=...` and `CONFIG=...` overrides.
 
 **Definition of done** (these must pass before you finish; `make check` runs them as one
-script): `ruff check .`, `ruff format --check .`, `mypy autoclip tests tools`, `vulture`, `deptry .`,
+script): `ruff check .`, `ruff format --check .`, `mypy autoclip mobile tests tools`, `vulture`, `deptry .`,
 `pytest` (100% statement + branch coverage gate). The repository now ships a
 `Makefile`; `make check` is the required final verification, and `make test-all` runs `test` plus
 the network and e2e tiers; `make test-memory` runs the Linux-only memory-regression suite.
@@ -148,12 +148,17 @@ autoclip/
   cli/            THE COMMAND LINE - python -m autoclip config.json
     __init__.py     argument parsing, main(), --init / --init-full, --gui, --formats / --platforms / --download-only
     subcommands.py  the doctor/models/server/version subcommands
-  app/            THE DESKTOP APP - python -m autoclip.app (Tk, native look)
+  app/            THE DESKTOP APP - python -m autoclip.app (Qt Widgets, native look)
     fields.py       the catalogue: every config option with what / why / when (the app is built from it)
-    form.py         the form: one row per option, the control that fits its kind (incl. JSON), the scroll area
-    session.py      the behaviour without widgets: read/write/validate the config, default_config_path, start/stop
-    window.py       the window: tabs, details panel, log, Run / Stop / Save / Load / Reset, debug mode
+    session.py      the behaviour without widgets: read/write/validate the config, default_config_path, run_pipeline
     console.py      hiding the console a frozen Windows GUI launch opened (never detaching from it)
+    qt/             the Qt window (PySide6, Qt Widgets)
+      bootstrap.py    create_application + the excepthook (debug mode makes a callback error fail a test)
+      controller.py   AppController: values, config I/O, run state and signals; no widgets
+      form.py         FieldRow / SectionForm: one row per option, the control that fits its kind
+      log_view.py     LogView + the logging -> Qt signal bridge (worker threads never touch widgets)
+      reference.py    the searchable option reference (table model + filter proxy)
+      main_window.py  the window: tabs, details panel, log, actions, status bar
   server/         THE OPTIONAL HTTP SERVICE - python -m autoclip.server (FastAPI + Jinja2/HTMX/DaisyUI)
     config.py       Settings from the environment (PORT, MAX_FILE_SIZE, AUTH_*, OUTPUT_DIR, CACHE_DIR, TTL)
     auth.py         HTTP Basic, enforced only when both AUTH_USERNAME and AUTH_PASSWORD are set
@@ -167,6 +172,12 @@ autoclip/
     routers/view.py /view/ upload page and /view/jobs/{id} (the HTML pages)
     main.py         create_app, lifespan evictor, OpenTelemetry (OTLP only when configured)
     templates/      base/index/job/404 (Jinja2 + HTMX + DaisyUI from a CDN)
+mobile/           THE MOBILE THIN CLIENT - PySide6 + stdlib only, deployed without the engine (docs/mobile.md)
+  main.py         the deploy entry point (pyside6-android-deploy requires this exact name)
+  autoclip_mobile/
+    api.py          the server API over http.client/urllib: streamed upload, status, ZIP download, delete
+    window.py       the Qt Widgets window, the file layer (content:// URIs via QFile) and the worker bridge
+    app.py          QApplication bootstrap + main()
 tests/            support.py - pure helpers shared by both suites; conftest.py - fixtures and the e2e/network gates
   unit/           mirrors the modules (the default, offline `pytest` run); test_version.py guards the versions
                   test_support.py / test_e2e_harness.py / test_memory_harness.py / test_conftest.py - the shared
@@ -194,6 +205,8 @@ tools/            frozen_entry.py - the frozen build's entry point: freeze_suppo
 docs/             stt-comparison.md - the measured comparison of transcription models and denoisers
                   refactor-audit-4.0.7.md - the 4.0.7 whole-repo refactor backlog: implemented slices, dependency verdicts, deferred items
                  memory-regression.md - the memory suite: budgets, recalibration rules, known limits
+                 qt-migration.md - the desktop Tkinter -> Qt migration (decision D-008)
+                 mobile.md - the mobile thin client: why a client, packaging, what CI proves (decision D-009)
                  UPGRADING-4.0.md - the 3.x -> 4.0 migration; UPGRADING-4.0.2.md - the 4.0.1 → 4.0.2 one (engine-derived quality/mode/LLM)
 AGENTS.md        this file (guidance for coding agents)
 pyproject.toml    deps, ruff, mypy(strict), pytest(+coverage gate, `network` marker), coverage(multiprocessing)
@@ -201,6 +214,7 @@ pyproject.toml    deps, ruff, mypy(strict), pytest(+coverage gate, `network` mar
 .github/workflows/pr-gate.yml  pull-request gate: ci checks, all OS builds, and Docker smoke build
 .github/workflows/network.yml  weekly (and manual) real-platform downloader tests
 .github/workflows/e2e.yml      manual command-line end-to-end runs (results uploaded as an artifact)
+.github/workflows/mobile.yml   Android APK (ubuntu, JDK 17 + SDK + NDK r28c) and iOS simulator app (macos-15, Xcode) on mobile/ or workflow changes, or manually
 ```
 
 ### Import layers (no cycles - keep it this way)
@@ -222,7 +236,7 @@ runner            <- hardware, log, models, render, resources, store
 pipeline          <- everything of the engine (the per-video run)
 frozen            <- app, cli (both imported inside main: the entry point of the one-file build)
 cli               <- core.pipeline, core.download, core.config, core.errors, core.hardware, core.log, core.resources
-app               <- core.config, core.errors (+ tkinter)
+app               <- core.config, core.errors (+ PySide6 for the window)
 server            <- core.config, core.hardware, core.media, core.moments, core.pipeline, core.render, core.runner,
                      core.store, core.transcript (+ fastapi/pydantic-settings, imported only by the server)
 ```
@@ -531,9 +545,10 @@ The catalogue must stay complete (every file option, nothing else).
   Ollama server and needs no API key.
 * **Errors:** raise `AutoclipError` (or `ConfigError`) for expected, user-fixable problems; let real bugs raise.
   Never `except:`; catching `Exception` is allowed only at isolation boundaries (per video, per clip, best-effort hooks) and must log.
-* **The desktop app is native Tk:** `ttk` widgets with the platform theme (`system_theme()`), no custom colours
-  beyond the grey of the help lines, no third-party GUI toolkit. The behaviour (config, process) stays in
-  `app/session.py` so it can be tested without a display; `app/window.py` only draws and wires.
+* **The desktop app is Qt (PySide6, Qt Widgets):** the platform style with the system palette, no custom
+  stylesheet beyond the grey of the help lines, no GUI toolkit besides Qt. The behaviour (config, run state)
+  stays in `app/session.py` and `app/qt/controller.py` so it can be tested without a display; the widgets in
+  `app/qt/` only draw and wire. Widget tests run offscreen (`QT_QPA_PLATFORM=offscreen`) through pytest-qt.
 * **Minimal and DRY:** no dead code, no unused parameters/types, no speculative options. Prefer deleting to adding.
   Modules stay small and single-purpose (largest today is `core/download/core.py` at ~880 lines - split along existing seams when touched). Prefer vectorised NumPy over Python loops for per-candidate work.
 * **Style:** ruff (rules E,F,I,B,UP,S,SIM,RUF,PL; bandit `S` enforced), line length 140, `ruff format`.
@@ -724,11 +739,12 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
     itself (past EOF on a new file is allowed); `log._appends_need_locking` turns this off on POSIX, where a `write`
     with `O_APPEND` is atomic. A lock that cannot be taken falls back to an unlocked write - a lost record is worse
     than an interleaved one. Do not replace the handler with a plain `logging.FileHandler`.
-21. **pytest's fd capture breaks Tcl on Windows.** With the default `--capture=fd`, the desktop-app tests fail at
-    random on the Windows runners (`Can't find a usable init.tcl ... couldn't read file ...: No error`, or
-    `ttk/utils.tcl: no such file or directory`) while other Tk tests in the same process pass: the fd capture dup2s
-    over the standard handles the Tcl channels depend on. `pyproject.toml` therefore sets `--capture=sys` (no test
-    asserts on output written straight to a file descriptor). Do not "restore" the default.
+21. **pytest's fd capture broke Tcl on Windows - resolved by the Qt migration.** With the old Tk app and the
+    default `--capture=fd`, the desktop-app tests failed at random on the Windows runners (`Can't find a usable
+    init.tcl ... couldn't read file ...: No error`) while other Tk tests in the same process passed: the fd capture
+    dup2s over the standard handles the Tcl channels depend on. The app is Qt now (no Tcl), so the failure mode is
+    gone; `pyproject.toml` still sets `--capture=sys`, which is harmless. Do not chase a Tcl capture failure in the
+    Qt app - this entry is history.
 22. **Two different `DownloadError` classes exist.** yt-dlp has `yt_dlp.utils.DownloadError` (and it is *not* a
     subclass of autoclip's), and importing it into `download/core.py` would shadow `errors.DownloadError`. The downloader
     keeps yt-dlp's base class as `self._ytdl_error = YoutubeDLError` and catches that; anything else would either
@@ -783,7 +799,7 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
     a terminal launch also lists the shell). Detaching (`FreeConsole`) would close the handles the workers write to and
     would give console-subsystem children a new visible console; it also does not reliably close a Windows Terminal tab.
     The handle from `GetConsoleWindow` is pointer-sized (`restype = c_void_p`): truncated to 32 bits it hides nothing on
-    64-bit Windows. The tkinter check runs before hiding, so a missing toolkit still produces a readable error. Windows
+    64-bit Windows. The PySide6 check runs before hiding, so a missing toolkit still produces a readable error. Windows
     Terminal may ignore the request - the app still opens. Unit tests use a fake `ctypes.windll`; real Windows
     behaviour is not verified in this sandbox.
 33. **Do not drop or relocate the `@traced` on `process_video`.** A scripted edit stole the decorator once (it ended up
@@ -797,7 +813,7 @@ Philosophy: **real ffmpeg, real files, real processes** wherever feasible; injec
 38. **Never let a test that renders touch the platform default output root.** `download.time_range`-aware checks aside, several tests were relying on the default `~\Videos\clips` being empty, and every new render invalidated that. Every full-pipeline test pins a `tmp_path` root, and the same for the shared `.work` folder; POSIX tolerated the shared file (unlink works), Windows did not (WinError 32).
 39. **macOS arm64 hosted runners can refuse jobs indefinitely** ("The job was not acquired by Runner of type hosted even after multiple attempts"). Cancellation is not success but it is not failure either, and it makes `ci` non-success, which skips `build` and `release` by `needs`. There is no repo-side fix: re-run the failed/cancelled jobs until a runner acquires one.
 40. **Local coverage is not CI coverage for ~4 branch arcs.** The 100% branch gate failed for cgroup-conditional arcs on the local host while the matrix legs on the CI fleet were green; always trust the legs before retraining the gate, the code or the test suite. Conversely, `Print the coverage gaps` prints the table unpiped; on any ordinary red job the awk emits `::error` lines for the missing arcs. An empty or corrupt `.coverage` (file exists, no data) is the remaining silent case — the `[ -f .coverage ]` sentinel catches the died-before-combine case, not it; grep the log for a `.coverage` warning if you suspect one.
-41. **`make check` includes the real-YouTube ladder.** It runs `test-all` (`AUTOCLIP_NETWORK_TESTS=1 AUTOCLIP_E2E_TESTS=1 AUTOCLIP_E2E_LEVEL=3 pytest` against live YouTube). For an offline check, run the individual commands directly (`ruff check . && ruff format --check . && mypy autoclip tests tools && vulture && deptry . && pytest` with `pytest --no-cov` for focused runs), not `make check`, unless you have budget for a real-network run that downloads full videos (hours, not minutes).
+41. **`make check` includes the real-YouTube ladder.** It runs `test-all` (`AUTOCLIP_NETWORK_TESTS=1 AUTOCLIP_E2E_TESTS=1 AUTOCLIP_E2E_LEVEL=3 pytest` against live YouTube). For an offline check, run the individual commands directly (`ruff check . && ruff format --check . && mypy autoclip mobile tests tools && vulture && deptry . && pytest` with `pytest --no-cov` for focused runs), not `make check`, unless you have budget for a real-network run that downloads full videos (hours, not minutes).
 42. **A push with an unchanged version runs the whole pipeline but never publishes.** Every commit on `main` now gets the ci matrix, benchmarks, all five OS builds and the installer smokes; only the release is version-gated. The release path is exactly: push a commit with a bumped version and no matching tag. The tag-exists check uses `git ls-remote --exit-code --tags origin refs/tags/v$VERSION`. Confirm the tag is truly absent with `git ls-remote --tags origin refs/tags/v<new>` before pushing a version bump. The check fails closed: exit 0 means the tag exists, exit 2 means absent, and **anything else aborts the release** (no `BUILD=true`, no tag, no publish).
 43. **Do not edit the tree while a gate is measuring it.** `coverage.py` maps recorded line numbers onto the current source file; edit `tests/` or `autoclip/` mid-run and the arcs migrate out of view, producing phantom "missing" lines for the wrong files. Let the run finish; apply edits and re-run after.
 44. **Green on the parent of a release commit does not green-light the release.** `build.yml` computes `BUILD`/`RELEASE` per push, not per commit content, so the commit that bumps the version is itself checked by the full `ci` matrix + memory benchmarks; only when every leg is green does `build` start, then `installers`, and only then `release`. Both installer smokes cover linux-x64 (install.sh) and windows-x64 (install.ps1) only — macOS/arm64 archives, the AppImage and the snaps are built but never installed or run — so what they prove is the install path, not the published bytes. Report the run that ships the tag as done, not the predecessor.
@@ -916,3 +932,5 @@ A short index; the reasoned record with evidence and rejected options lives in `
 - **D-005** - Z-scores are winsorised at ±3; completeness (`weak_close`, `dangling_open`), a length term and a pick-diversity penalty shape `best`.
 - **D-006** - Audio-only scenes with fewer than two weighted features blend a signed energy fallback and log a warning.
 - **D-007** - A partial LLM reply never invents scores: omitted candidates keep `llm_score=None` and their heuristic term.
+- **D-008** - The desktop app is Qt (PySide6-Essentials, Qt Widgets) with `fields.py`/`session.py` kept toolkit-free; mobile is a future thin Qt Quick client over the server, never the engine on a phone. Record: `docs/qt-migration.md`.
+- **D-009** - The mobile thin client is Qt Widgets in a separate deployment root, `mobile/` (`main.py` + the `autoclip_mobile` package), packaged by `.github/workflows/mobile.yml` with `pyside6-android-deploy` (Android APK) and `pyside6-ios-deploy` + `xcodebuild` (iOS simulator app) - the jobs are set up but have not run in CI yet; it depends on PySide6 and the stdlib only, and it supersedes D-008's "future Qt Quick client" (Qt Quick stays a future UX upgrade). The picked file is copied into app storage because Android returns `content://` URIs and iOS security-scoped URLs. Record: `docs/mobile.md`.

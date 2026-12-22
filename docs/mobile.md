@@ -1,0 +1,130 @@
+# The mobile app: a thin client for Android and iOS
+
+The record of the mobile work: why the app is a client, how it is built, what CI proves and what
+it does not. The desktop Qt migration is in `qt-migration.md`.
+
+## Why a thin client
+
+The engine cannot run on a phone, and this was established before any UI work:
+
+| dependency | mobile availability |
+| --- | --- |
+| ctranslate2 (faster-whisper) | no Android/iOS wheels |
+| OpenCV | no mobile wheels |
+| torch (Stable Diffusion thumbnails) | no mobile wheels |
+| moviepy + ffmpeg via `subprocess` | `subprocess` is unavailable on Android and iOS |
+
+PySide6 itself does ship for both platforms, so the phone app is a **client of the existing
+FastAPI server** (`autoclip.server`): the phone uploads the video, follows the job and downloads
+the result ZIP. The server does the work. `mobile/` therefore depends on PySide6 and the
+standard library only - never on `autoclip.core`.
+
+## Connecting to the server
+
+The server binds `127.0.0.1` by default and refuses a non-loopback bind without
+authentication, so a phone cannot reach it out of the box:
+
+```bash
+HOST=0.0.0.0 PORT=8000 AUTH_USERNAME=me AUTH_PASSWORD=secret python -m autoclip.server
+```
+
+Then enter `http://<server-ip>:8000` (and the user/password) in the app. Things to know:
+
+- `http` is accepted but sends the video and the Basic password unencrypted - use `https` on an
+  untrusted network. The client verifies TLS certificates, so a self-signed certificate is
+  rejected (install it on the phone or use a trusted one).
+- Uploads are capped by the server's `MAX_FILE_SIZE` (1 GiB by default).
+- The window submits no clip settings: the server's defaults apply. It follows one job at a
+  time; the download button and the delete action appear once the job exists.
+
+## Layout
+
+```
+mobile/
+  main.py                  the deploy entry point (Android requires this exact name)
+  autoclip_mobile/
+    api.py                 the server API: urllib/http.client only, no Qt, streams both ways
+    window.py              the Qt Widgets window, the file layer and the worker-thread bridge
+    app.py                 QApplication bootstrap + main()
+```
+
+`api.py` and the file layer of `window.py` are covered to 100% statement+branch by
+`tests/unit/test_mobile_api.py` and `tests/unit/test_mobile_window.py`; the full client-server API
+journey against a real server is `tests/e2e/test_server_e2e.py::test_the_mobile_client_round_trip`
+(opt in with `AUTOCLIP_E2E_TESTS=1`). The e2e test drives `autoclip_mobile.api.Client`, not the
+window - the window is covered by the unit tests against a scripted client.
+
+Both deployment tools take the folder around the entry point as the project and bundle every
+`.py` file under it, so `mobile/` being a separate root is what keeps the engine out of the APK.
+The pytest `pythonpath` and mypy `mypy_path` settings are what let the tests import
+`autoclip_mobile` from there.
+
+## Phone file access (the non-obvious part)
+
+- Android's file picker returns a `content://` URI; iOS returns a security-scoped URL. Python's
+  `open()` cannot read either - only Qt's `QFile` - and the grant may end when the dialog
+  closes. The app therefore copies the picked file into its own storage immediately (in chunks,
+  on a worker thread), and everything after that sees a real path.
+- Saving goes the same way in reverse: the archive is downloaded atomically into app storage
+  (`.part` + rename, and a body shorter than its `Content-Length` raises instead of being
+  accepted), then exported with `QSaveFile`. The export is atomic where the destination supports
+  rename; on a content provider it falls back to a direct write, so a crash during the export can
+  leave a partial file at the destination - the archive in app storage stays intact for a retry.
+- No storage permission is needed: the picker grants access to exactly the picked file.
+
+## Packaging
+
+Both tools share one `pysidedeploy.spec`, but ours is **generated per run and not committed**
+(it records absolute paths of wheels, SDK and project). The workflow passes everything on the
+command line instead.
+
+### Android (`pyside6-android-deploy`)
+
+- Host: Ubuntu. Needs JDK 17 (python-for-android's requirement), the Android SDK and **NDK r28c**
+  (`28.2.13676358`) - the first NDK whose Clang defaults to 16 KB page-aligned segments, which
+  Android 15+ requires. The `ubuntu-24.04` runner image supplies the SDK (`platform-tools`,
+  `platforms;android-35`, `build-tools;35.0.0`); the workflow installs and pins only the NDK.
+- The Android PySide6/Shiboken6 wheels come from
+  `https://download.qt.io/official_releases/QtForPython/` (`cp310-abi3`), not PyPI; `qtpip` is the
+  documented downloader but requires a commercial Qt license. The wheels keep their original
+  file names - the tool reads the target architecture out of them.
+- Output: an `.apk` (debug mode; release mode makes an `.aab`), collected into `artifacts/`.
+  The APK is arm64-v8a.
+
+### iOS (`pyside6-ios-deploy`)
+
+- Host: macOS with a full Xcode (the `macos-15` runner). The tool only *generates* an Xcode
+  project (`mobile/deployment/ios_arm64_simulator/autoclip.xcodeproj`); Xcode builds it (and signs
+  it for a device). The workflow builds the simulator variant unsigned
+  (`CODE_SIGNING_ALLOWED=NO`): no Apple account is assumed, and the app is arm64-simulator
+  (Apple Silicon).
+- The iOS wheels are `ios_arm64_simulator` (`cp315`), also from download.qt.io, with their
+  original names.
+- The generated project has no shared scheme, so `xcodebuild` addresses the target directly.
+- For a LAN server on iOS, the local-network privacy prompt needs
+  `NSLocalNetworkUsageDescription` in `Info.plist`; the deploy tool regenerates the plist on
+  every run, so that (like ATS settings and trimming the unused usage strings) is a release step.
+
+## What CI proves, and what it does not
+
+`.github/workflows/mobile.yml` is set up to build both packages from this source on the
+documented runners and to upload the artifacts. **No successful run is recorded yet**: it was
+written in an environment that has no Android SDK/JDK and no macOS, so both jobs are unverified
+until they run in GitHub Actions. Even a green run proves only that the packages build for the
+documented targets - it does not:
+
+- install them on a device, run them, or publish them;
+- configure release signing (an Android keystore, an Apple identity);
+- inspect the package contents (the APK being arm64-v8a and the thin client being the only
+  bundled code are construction arguments, not something the workflow checks);
+- make the App Store path possible: LGPL Qt on the App Store is blocked by Apple's DRM terms -
+  a commercial Qt license is the usual answer, a product decision, not a build one.
+
+## Future improvements (not implemented)
+
+- Qt Quick Controls instead of Qt Widgets for a native-feeling touch UI (the logic in `api.py`
+  and the worker bridge would move unchanged).
+- Resumable uploads and a foreground service (Android) / background `NSURLSession` (iOS): the OS
+  suspends or kills the app mid-transfer, and today an interrupted upload is simply retried.
+- A job list (the server keeps jobs for its TTL) instead of one job at a time.
+- Release signing and store publishing once identities and the Qt license question are settled.

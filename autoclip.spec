@@ -49,19 +49,29 @@ HIDDEN = [
     "yt_dlp",
 ]
 if not HEADLESS:
-    HIDDEN += [
-        "autoclip.app",
-        "autoclip.app.console",
-        "autoclip.app.window",
-        "autoclip.app.form",
-        "autoclip.app.session",
-        "tkinter",
-        "tkinter.ttk",
-        "tkinter.filedialog",
-        "tkinter.messagebox",
-        "tkinter.scrolledtext",
-        "PIL._tkinter_finder",
-    ]
+    try:
+        import PySide6  # noqa: F401
+
+        HIDDEN += [
+            "autoclip.app",
+            "autoclip.app.console",
+            "autoclip.app.session",
+            "autoclip.app.qt",
+            "autoclip.app.qt.bootstrap",
+            "autoclip.app.qt.controller",
+            "autoclip.app.qt.form",
+            "autoclip.app.qt.log_view",
+            "autoclip.app.qt.main_window",
+            "autoclip.app.qt.reference",
+            "PySide6.QtCore",
+            "PySide6.QtGui",
+            "PySide6.QtWidgets",
+        ]
+    except Exception:
+        # A release build sets AUTOCLIP_REQUIRE_GUI=1 so a bundle without Qt fails the
+        # build instead of shipping a desktop app that cannot open.
+        if os.environ.get("AUTOCLIP_REQUIRE_GUI") == "1":
+            raise
 # The HTTP server is bundled when available; uvicorn's loaders are dynamic.
 try:
     import uvicorn  # noqa: F401
@@ -108,7 +118,7 @@ a = Analysis(  # noqa: F821 - PyInstaller injects these names
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter.test", "test", "pytest"] + (["tkinter", "tkinterdnd2"] if HEADLESS else []),
+    excludes=["tkinter", "tkinter.test", "test", "pytest", "PyQt5", "PyQt6", "PySide2"] + (["PySide6", "shiboken6"] if HEADLESS else []),
     noarchive=False,
     optimize=0,
 )

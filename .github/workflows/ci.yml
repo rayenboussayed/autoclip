@@ -33,7 +33,7 @@ jobs:
         run: ruff check . && ruff format --check .
       - name: Type-check
         if: always()
-        run: mypy autoclip tests tools
+        run: mypy autoclip mobile tests tools
       - name: Dead code and dependency hygiene
         if: always()
         run: vulture && deptry .

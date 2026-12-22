@@ -41,6 +41,12 @@ runs/
 # server runtime data (default OUTPUT_DIR / CACHE_DIR)
 .server/
 
+# mobile deployment output (pyside6-android-deploy / pyside6-ios-deploy; build/ and dist/ are above)
+mobile/.buildozer/
+mobile/deployment/
+mobile/pysidedeploy.spec
+mobile/buildozer.spec
+
 # editors / OS
 .idea/
 .vscode/

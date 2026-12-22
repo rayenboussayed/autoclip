@@ -1,0 +1,199 @@
+name: mobile
+
+# The mobile thin client (mobile/) is a PySide6 app that talks to the autoclip server; the engine
+# itself cannot run on a phone. Android is packaged with pyside6-android-deploy (buildozer +
+# python-for-android + Gradle), iOS with pyside6-ios-deploy, which only generates an Xcode project -
+# Xcode builds and signs it. Only the thin client is bundled: both tools take the folder around the
+# entry point as the project, so the engine never enters the phone app.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The deploy tools match the mobile wheels against the host PySide6 by file name (the ABI and
+  # platform tags are in it), so one exact version is used everywhere. Keep it inside
+  # pyproject.toml's Qt range (>=6.12.1,<6.13).
+  QT_VERSION: "6.12.1"
+  QT_BASE: "https://download.qt.io/official_releases/QtForPython"
+
+jobs:
+  android:
+    name: android-apk
+    runs-on: ubuntu-24.04
+    # a cold python-for-android build (CPython, every recipe, Gradle) is the long pole
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"  # python-for-android requires exactly JDK 17
+      - name: Free disk space
+        # the SDK + NDK + Gradle build needs ~15 GB
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk/system-images
+      - name: Install the Android build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip autoconf automake libtool pkg-config zlib1g-dev libncurses-dev \
+            libtinfo6 cmake libffi-dev libssl-dev autopoint gettext
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # one newline-terminated "y" per license prompt: `yes |` would die with SIGPIPE
+          # (141) under pipefail, and a single line of y's answers only the first prompt
+          printf 'y\n%.0s' $(seq 1 20) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null
+          # NDK r28c: the first NDK whose Clang defaults to 16 KB page-aligned segments (Android 15+)
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "ndk;28.2.13676358"
+          # buildozer 1.6 looks for sdkmanager under $SDK/tools/bin, which modern SDKs do not ship
+          if [ ! -e "$SDK/tools/bin" ]; then
+            mkdir -p "$SDK/tools"
+            ln -s "$SDK/cmdline-tools/latest/bin" "$SDK/tools/bin"
+            ln -s "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib"
+          fi
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+      - name: Install the deployment host tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6-Essentials==$QT_VERSION"
+          python -m pip install -r "$(python -c 'import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent / "scripts" / "requirements-android.txt")')"
+      - name: Fetch the Android wheels
+        # Not on PyPI: the Android wheels are published on download.qt.io (cp310-abi3 is the
+        # stable ABI the bundled interpreter supports). The original file names are kept: the
+        # deploy tool reads the target architecture out of them.
+        run: |
+          set -euo pipefail
+          mkdir -p wheels
+          for name in "pyside6/pyside6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
+                      "shiboken6/shiboken6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl"; do
+            curl -fLo "wheels/${name##*/}" "$QT_BASE/$name"
+          done
+          ls -l wheels
+      - name: Cache the buildozer and Gradle downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            ~/.gradle
+            ~/.cache/pip
+          key: android-${{ runner.os }}-${{ hashFiles('.github/workflows/mobile.yml') }}
+          restore-keys: android-${{ runner.os }}-
+      - name: Build the APK
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          # the runner image may export another NDK; the build must use the pinned r28c
+          export ANDROID_NDK_HOME="$ANDROID_SDK/ndk/28.2.13676358"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          # -f answers every prompt (no `yes |`, which would fail under pipefail)
+          pyside6-android-deploy -f \
+            --name autoclip \
+            --wheel-pyside "$GITHUB_WORKSPACE/wheels/pyside6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
+            --wheel-shiboken "$GITHUB_WORKSPACE/wheels/shiboken6-$QT_VERSION-$QT_VERSION-cp310-abi3-android_aarch64.whl" \
+            --ndk-path "$ANDROID_SDK/ndk/28.2.13676358" \
+            --sdk-path "$ANDROID_SDK"
+      - name: Collect the APK
+        # pyside6-android-deploy catches every exception and still exits 0, and buildozer's output
+        # folder depends on its configuration: find the APK instead of trusting one path
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          apk="$(find mobile -maxdepth 2 -name '*.apk' -not -path '*/.buildozer/*' -print -quit)"
+          [ -n "$apk" ]
+          cp "$apk" artifacts/
+          ls -lh artifacts
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: autoclip-android-apk
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  ios:
+    name: ios-simulator
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Show the Xcode the runner provides
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Install the deployment host tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "PySide6==$QT_VERSION"
+          # pyside6-ios-deploy imports tqdm (via the Python.xcframework downloader)
+          python -m pip install -r "$(python -c 'import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent / "scripts" / "requirements-ios.txt")')"
+      - name: Fetch the iOS simulator wheels
+        # The iOS wheels are not on PyPI either, and qtpip requires a commercial Qt license:
+        # download.qt.io publishes them. Only the Python.xcframework's ABI (cp315) exists, and the
+        # original file names are kept - the deploy tool reads the target platform out of them.
+        run: |
+          set -euo pipefail
+          mkdir -p wheels
+          for name in "pyside6/pyside6-$QT_VERSION-$QT_VERSION-cp315-cp315-ios_arm64_simulator.whl" \
+                      "shiboken6/shiboken6-$QT_VERSION-$QT_VERSION-cp315-cp315-ios_arm64_simulator.whl"; do
+            curl -fLo "wheels/${name##*/}" "$QT_BASE/$name"
+          done
+          ls -l wheels
+      - name: Cache the Python framework
+        # only the downloaded Python.xcframework: the unpacked wheels are version-specific and
+        # are reused purely by existence, so caching them would silently mix PySide6 versions
+        uses: actions/cache@v4
+        with:
+          path: ~/.pyside6_ios
+          key: ios-${{ runner.os }}-python-xcframework-${{ env.QT_VERSION }}
+          restore-keys: ios-${{ runner.os }}-python-xcframework-
+      - name: Generate the Xcode project
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          rm -rf deployment/ios_arm64_simulator
+          pyside6-ios-deploy main.py \
+            --name autoclip \
+            --bundle-id io.github.rayenboussayed.autoclip.mobile \
+            --wheel-pyside "$GITHUB_WORKSPACE/wheels/pyside6-$QT_VERSION-$QT_VERSION-cp315-cp315-ios_arm64_simulator.whl" \
+            --wheel-shiboken "$GITHUB_WORKSPACE/wheels/shiboken6-$QT_VERSION-$QT_VERSION-cp315-cp315-ios_arm64_simulator.whl"
+          # the tool swallows its own failures and exits 0: the project is the result
+          test -d deployment/ios_arm64_simulator/autoclip.xcodeproj
+      - name: Build the simulator app (unsigned)
+        # The generator writes no shared scheme, so the target is addressed directly; the
+        # simulator build needs no signing identity or Apple account.
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          xcodebuild -project deployment/ios_arm64_simulator/autoclip.xcodeproj \
+            -target autoclip -configuration Release -sdk iphonesimulator -arch arm64 \
+            -derivedDataPath build CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphonesimulator" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Check the app bundle exists
+        run: ls -ld mobile/build/Release-iphonesimulator/autoclip.app
+      - name: Upload the simulator app
+        uses: actions/upload-artifact@v4
+        with:
+          name: autoclip-ios-simulator
+          path: mobile/build/Release-iphonesimulator/autoclip.app
+          if-no-files-found: error
+          retention-days: 30

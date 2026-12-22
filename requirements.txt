@@ -13,7 +13,7 @@ scenedetect-headless>=0.7.4,<0.8 # PyAV/OpenCV shot boundaries used for clip-edg
 arabic-reshaper>=3.0   # right-to-left captions on Pillow builds without libraqm (Windows / macOS wheels)
 python-bidi>=0.4.2
 yt-dlp[default]>=2026.10.21
-tkinterdnd2>=0.7                  # drag and drop of video files (graceful fallback when it is unavailable)
+PySide6-Essentials>=6.12.1,<6.13  # the desktop app (Qt Widgets); Qt itself needs the system GL/xcb libraries on Linux
 
 # optional: speech denoising and speech enhancement (both degrade gracefully when absent)
 noisereduce>=3.0

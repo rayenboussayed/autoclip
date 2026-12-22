@@ -84,29 +84,29 @@ def test_the_choices_are_the_ones_the_config_accepts() -> None:
     assert OPTIONS["clips.preset"].choices == ("both", "shorts", "long", "raw")
 
 
-def _without_tkinter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``import tkinter`` fail exactly as it does on a machine without the toolkit."""
+def _without_pyside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``import PySide6`` fail exactly as it does on a machine without the toolkit."""
     original: Callable[..., Any] = builtins.__import__
 
     def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "tkinter":
-            raise ImportError("no tkinter")
+        if name == "PySide6":
+            raise ImportError("no PySide6")
         return original(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
 
-def test_launch_without_tkinter_reports_a_visible_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_launch_without_pyside_reports_a_visible_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """A missing toolkit is reported on stderr (before any console is hidden) and returns 2."""
     from autoclip import app
 
-    _without_tkinter(monkeypatch)
+    _without_pyside(monkeypatch)
     assert app.launch() == 2
-    assert "needs tkinter" in capsys.readouterr().err
+    assert "needs PySide6" in capsys.readouterr().err
 
 
 def test_the_package_getattr_rejects_unknown_names() -> None:
-    """Only AutoclipApp is lazy; anything else is a normal AttributeError."""
+    """Only MainWindow is lazy; anything else is a normal AttributeError."""
     from autoclip import app
 
     with pytest.raises(AttributeError, match="has no attribute"):

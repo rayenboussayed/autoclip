@@ -14,7 +14,7 @@ from autoclip.core.config import (
     FileLlmCfg,
     JsonValue,
     RuntimeOverrides,
-    _default_output_dir,
+    default_output_dir,
     expand_inputs,
     is_url,
     load_config,
@@ -388,7 +388,7 @@ def test_a_removed_download_section_still_loads(tmp_path: Path) -> None:
     ],
 )
 def test_the_default_output_folder_follows_the_operating_system(system: str, env: dict[str, str], suffix: str, tmp_path: Path) -> None:
-    assert _default_output_dir(system, env, tmp_path).replace("\\", "/").endswith(suffix)
+    assert default_output_dir(system, env, tmp_path).replace("\\", "/").endswith(suffix)
 
 
 def test_default_config_keeps_the_stable_defaults() -> None:

@@ -4,6 +4,37 @@ All notable changes to autoclip, newest first. Release timestamps come from
 Git tags (and commit metadata for untagged but version-stamped commits). Each
 release mentions the source tag/commit for traceability.
 
+## [Unreleased]
+
+### Added
+
+- The desktop app is built with Qt for Python (PySide6-Essentials, Qt Widgets): `autoclip/app/qt/` holds the bootstrap (application + exception hook), the widget-free `AppController` (values, config I/O, run state), the generated form, the log view with a thread bridge, the searchable option reference and the main window.
+- `core.io.split_csv`: one CSV/list splitter shared by the desktop form, the command line and the server CORS list.
+- `pytest-qt` in the `dev` extra; Qt widget tests run on the offscreen platform plugin, so they need no display.
+- The mobile thin client (`mobile/`): a PySide6 window that uploads a video to the server, follows the job and downloads the result ZIP. It depends on PySide6 and the standard library only (the engine cannot run on a phone), streams both directions and copies picked files into app storage first (`content://` URIs on Android, security-scoped URLs on iOS).
+- `.github/workflows/mobile.yml`: workflow jobs that build an Android APK (`pyside6-android-deploy`, JDK 17 + Android SDK/NDK r28c) and an iOS simulator app (`pyside6-ios-deploy` + unsigned `xcodebuild` on macOS). No successful run is recorded yet.
+- `docs/mobile.md`: the mobile record (why a thin client, layout, file access, packaging, what CI does not prove).
+
+### Changed
+
+- The `gui` extra installs `PySide6-Essentials` instead of `tkinterdnd2`; drag and drop of video files is native Qt (`QMimeData`), so the X11 `XInitThreads` probe and its subprocess are gone.
+- `core.config._default_output_dir` is now the public `default_output_dir` (the app no longer imports a private name).
+- `app.session.run_pipeline` now returns the exit code and leaves the final status to its caller; a user cancellation is handled as a clean stop (`stopped.`) instead of falling into the generic error path.
+- `app.session` has one log adapter (`SinkHandler`) and one `__all__`; its dead test-only shims (`start_pipeline`, `stop_pipeline`, `PipelineHandle`, `cancel_pipeline`, `_QueueHandler`, `PROJECT_ROOT`) are removed.
+- The PyInstaller spec collects the PySide6 Qt modules and excludes Tkinter, PyQt5/6 and PySide2 (PySide6 too in a headless build).
+- The `mobile/` thin client is part of the quality gates: pytest imports it (`pythonpath`), mypy checks it (`mypy_path`), and coverage measures `mobile/autoclip_mobile` at the same 100% statement+branch threshold.
+- The frozen-binary smoke in `build.yml` names its config `build-config.json` and skips STT: a `.json` sharing the video's stem was read as a sidecar transcript, and a ranges run needs no transcript.
+
+### Fixed
+
+- A run that failed with exit code 1 no longer has its "Finished with failures (exit 1)." status immediately overwritten by "Finished.".
+- Stop no longer joins the worker thread on the UI thread (a frozen window for up to one second); the run ends through its queued signals.
+- The log adapter is removed in `finally`, so a cancelled or crashed run no longer leaves it attached to the process-wide logger.
+
+### Removed
+
+- `autoclip/app/window.py` and `autoclip/app/form.py` (Tkinter) and their Tk-only tests; `tkinterdnd2` from the dependencies.
+
 ## [4.0.9] — 2026-12-13 19:44:24 UTC (commit `52df3e0`)
 
 ### Added

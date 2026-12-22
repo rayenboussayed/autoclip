@@ -22,6 +22,16 @@ ROOT = Path(__file__).resolve().parent.parent
 #: The entry point: without arguments the desktop app opens, with arguments the command line runs.
 APPRUN = """#!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+# Qt is bundled inside the PyInstaller payload: point the plugin loader and the dynamic
+# loader at it, so the AppImage does not depend on the host's Qt or xcb libraries.
+QT_DIR="$HERE/usr/lib/autoclip/_internal/PySide6/Qt"
+if [ -d "$QT_DIR/plugins" ]; then
+    export QT_PLUGIN_PATH="$QT_DIR/plugins"
+    export QT_QPA_PLATFORM_PLUGIN_PATH="$QT_DIR/plugins/platforms"
+fi
+if [ -d "$QT_DIR/lib" ]; then
+    export LD_LIBRARY_PATH="$QT_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 if [ $# -eq 0 ]; then
     exec "$HERE/usr/bin/autoclip" --gui
 fi

@@ -151,22 +151,6 @@ def test_full_info_rejects_non_http_playlist_url(media: Any, tmp_path: Path, mon
         dl._full_info({}, "ftp://example.com/video", settings)
 
 
-def test_drain_log_early_return_without_display() -> None:
-    """Cover AutoclipApp._drain_log's winfo_exists False branch without a display."""
-    import queue
-    from typing import cast
-
-    pytest.importorskip("tkinter")
-    from autoclip.app import window as window_mod
-
-    app = window_mod.AutoclipApp.__new__(window_mod.AutoclipApp)
-    app._lines = queue.Queue()
-    app._cancelled = False
-    app.winfo_exists = lambda: False  # type: ignore[method-assign]
-    cast(Any, app)._after_id = None
-    cast(Any, app)._drain_log()
-
-
 def test_session_default_output_dir_calls_core() -> None:
     """Cover app.session.default_output_dir (thin wrapper, no display needed)."""
     from pathlib import Path
@@ -174,18 +158,3 @@ def test_session_default_output_dir_calls_core() -> None:
     from autoclip.app import session as session_mod
 
     assert isinstance(session_mod.default_output_dir(), Path)
-
-
-def test_session_stop_pipeline_branches(monkeypatch: Any) -> None:
-    """Cover session.stop_pipeline hasattr True/False."""
-    from typing import cast
-
-    from autoclip.app import session as session_mod
-
-    calls: list[str] = []
-    monkeypatch.setattr(session_mod, "cancel_pipeline", lambda p: calls.append("cancel"))
-    session_mod.stop_pipeline(cast(Any, object()))
-    assert calls == []
-    any_proc = type("P", (), {"cancel": lambda self: None})()
-    session_mod.stop_pipeline(cast(Any, any_proc))
-    assert calls == ["cancel"]

@@ -23,6 +23,7 @@ from ..core.download import Downloader, format_report_text
 from ..core.errors import AutoclipError, ConfigError, RateLimitError
 from ..core.events import Progress, Reporter
 from ..core.hardware import pick_encoder
+from ..core.io import split_csv
 from ..core.log import default_level, default_log_file, redact_url, safe_path_text, setup_logging, system_profile
 from ..core.resources import MB, RESOURCES
 
@@ -47,7 +48,7 @@ def _csv(values: Sequence[str] | None) -> list[str] | None:
     """The values of a repeatable ``a,b`` option as one list (``None`` when the option was not given)."""
     if values is None:
         return None
-    return [name.strip() for value in values for name in value.split(",") if name.strip()]
+    return split_csv(values)
 
 
 def _overrides(args: argparse.Namespace) -> RuntimeOverrides:

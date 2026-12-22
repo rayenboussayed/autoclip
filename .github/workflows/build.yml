@@ -182,11 +182,12 @@ jobs:
       - name: Install the package and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[server]" "pyinstaller>=6.10"
+          python -m pip install -e ".[server,gui]" "pyinstaller>=6.10"
       - name: Build the standalone app
         env:
           # a release build must contain the server pages: the spec re-raises when they are missing
           AUTOCLIP_REQUIRE_SERVER: "1"
+          AUTOCLIP_REQUIRE_GUI: "1"
         run: python -m PyInstaller autoclip.spec --noconfirm --clean
       - name: Check the binary
         shell: bash
@@ -194,23 +195,25 @@ jobs:
           set -euo pipefail
           BIN="dist/autoclip/autoclip"
           [ -x "$BIN" ] || BIN="dist/autoclip/autoclip.exe"
-          rm -rf build-check.json build-run.json build-out build-check.mp4
+          rm -rf build-config.json build-run.json build-out build-check.mp4
           "$BIN" --help
-          "$BIN" --init build-check.json
+          "$BIN" --init build-config.json
           # a real run: three seconds of video in, one clip out.
           # Generate it with the ffmpeg MoviePy encodes with: the runners have no system ffmpeg.
           FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
           "$FFMPEG" -y -v error -f lavfi -i testsrc2=s=320x180:r=15:d=3 -f lavfi -i sine=frequency=220:duration=3 \
             -pix_fmt yuv420p -c:v libx264 -c:a aac -shortest build-check.mp4
-          # one short clip via the 4.0 file schema (ranges, default engine quality, captions off);
-          # a 3-second clip cannot satisfy the 20 s default minimum of a highlights pick
+          # One short clip via the 4.0 file schema (ranges, captions off); a 3-second clip cannot
+          # satisfy the 20 s default minimum of a highlights pick. STT is skipped: a ranges run needs
+          # no transcript, and a stray .json next to the video would otherwise be read as a sidecar
+          # transcript (the config file must not share the video's stem).
           cat > build-run.json <<JSON
           {
             "input": ["build-check.mp4"],
             "clips": {"preset": "shorts", "scenes": "best", "ranges": ["00:00:00-00:00:03"]}
           }
           JSON
-          "$BIN" --output-dir build-out --skip caption,title,llm build-run.json
+          "$BIN" --output-dir build-out --skip stt,caption,title,llm build-run.json
           ls build-out/short/build-check/*.mp4
       - name: Check the frozen server serves the pages
         shell: bash

@@ -25,7 +25,7 @@ apps:
   autoclip:
     command: bin/autoclip
     common-id: io.github.rayenboussayed.autoclip
-    extensions: [gnome]
+    extensions: [kde-neon-6]
     desktop: usr/share/applications/autoclip.desktop
     plugs:
       - home
@@ -34,7 +34,7 @@ apps:
       - audio-playback
 
 parts:
-  # strict confinement hides the host's and gnome-platform's fonts from fonts.font_dirs(); stage our own
+  # strict confinement hides the host's and the platform snap's fonts from fonts.font_dirs(); stage our own
   fonts:
     plugin: nil
     stage-packages:

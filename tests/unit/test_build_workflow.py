@@ -16,11 +16,12 @@ def _job(name: str, workflow: str = WORKFLOW) -> str:
     return match.group(1)
 
 
-def test_the_build_installs_and_requires_the_server_extra() -> None:
-    """Without the extra the bundle has no FastAPI: the frozen smoke and the templates fail."""
+def test_the_build_installs_and_requires_the_server_and_gui_extras() -> None:
+    """Without the extras the bundle has no FastAPI or no Qt: the frozen smoke and the window fail."""
     build = _job("build")
-    assert '".[server]"' in build
+    assert '".[server,gui]"' in build
     assert "AUTOCLIP_REQUIRE_SERVER" in build
+    assert "AUTOCLIP_REQUIRE_GUI" in build
 
 
 def test_the_frozen_binary_serves_the_pages() -> None:
@@ -88,7 +89,7 @@ def test_the_release_gate_runs_the_whole_pipeline_on_a_matrix() -> None:
         assert os_name in legs
     for py in ("3.12", "3.13"):
         assert py in legs
-    for cmd in ("ruff check .", "ruff format --check .", "mypy autoclip tests tools", "vulture", "deptry .", "pytest"):
+    for cmd in ("ruff check .", "ruff format --check .", "mypy autoclip mobile tests tools", "vulture", "deptry .", "pytest"):
         assert cmd in legs
     assert "xvfb-run -a pytest" in legs  # the desktop app tests need a display on Linux
     assert "fail-fast: false" in legs  # one leg must not cancel the others
@@ -143,7 +144,7 @@ def test_the_pr_gate_runs_the_same_legs_as_ci_yml() -> None:
     for cmd in (
         "ruff check .",
         "ruff format --check .",
-        "mypy autoclip tests tools",
+        "mypy autoclip mobile tests tools",
         "vulture",
         "deptry .",
         "xvfb-run -a pytest",

@@ -1,33 +1,15 @@
 from __future__ import annotations
 
 import contextlib
-import logging
-import queue
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 # app session
-from autoclip.app.session import PipelineHandle, _QueueHandler, cancel_pipeline, run_pipeline, start_pipeline
+from autoclip.app.session import run_pipeline
 from autoclip.core.events import Cancelled, CancelToken
-
-
-class RaisingQueue(queue.Queue[str]):
-    """A GUI queue that always fails, like one whose window is gone."""
-
-    def put(self, item: str, block: bool = True, timeout: float | None = None) -> None:
-        raise RuntimeError("boom")
-
-
-def test_queue_handler_emit_exception() -> None:
-    hh = _QueueHandler.__new__(_QueueHandler)
-    logging.Handler.__init__(hh)
-    hh.queue = RaisingQueue()
-    rec = logging.LogRecord("a", logging.INFO, "f", 1, "msg", (), None)
-    hh.emit(rec)  # should not raise
 
 
 def test_run_pipeline_logging_setup_fail(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,7 +22,7 @@ def test_run_pipeline_logging_setup_fail(media: Any, tmp_path: Path, monkeypatch
 
     p = tmp_path / "c.json"
     p.write_text(_json.dumps(__import__("dataclasses").asdict(cfg)), encoding="utf-8")
-    monkeypatch.setattr("autoclip.core.log.setup_logging", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr("autoclip.app.session.setup_logging", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     code = run_pipeline(p, cancel=CancelToken(), on_line=lines.append)
     assert code in (0, 1, 2)
     assert any("warning: logging setup failed" in line for line in lines)
@@ -117,28 +99,6 @@ def test_run_pipeline_run_batch_exception(media: Any, tmp_path: Path, monkeypatc
     assert code == 1
 
 
-def test_cancel_pipeline_timeout() -> None:
-    import threading
-
-    def sleeper() -> None:
-        time.sleep(2)
-
-    t = threading.Thread(target=sleeper, daemon=True)
-    t.start()
-    h = PipelineHandle(cancel=CancelToken(), thread=t)
-    cancel_pipeline(h)
-    assert h.done is True
-
-
-def test_start_pipeline_shim(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.json"
-    cfg.write_text("{}", encoding="utf-8")
-    # only ensure callable returns handle; config invalid but worker handles
-    h = start_pipeline(cfg)
-    h.thread.join(timeout=5)
-    assert h.done is True
-
-
 def test_unique_name_duplicate() -> None:
     from autoclip.core.io import unique_name as _unique_name
 
@@ -146,33 +106,6 @@ def test_unique_name_duplicate() -> None:
     assert _unique_name("foo", used) == "foo (2)"
     used.add("foo (2)")
     assert _unique_name("foo", used) == "foo (3)"
-
-
-def test_window_drain_when_destroyed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("tkinter")
-    import os
-    import sys
-
-    if sys.platform == "win32":
-        pytest.skip("real Tk app flaky on Windows CI; covered headless")
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
-        pytest.skip("no display for a window")
-    from autoclip.app.window import AutoclipApp
-
-    app = AutoclipApp(tmp_path / "x.json")
-    try:
-        monkeypatch.setattr(app, "winfo_exists", lambda: False)
-        app._drain_log()
-    finally:
-        app.destroy()
-
-
-def test_queue_handler_emit_exception2() -> None:
-    hh = _QueueHandler.__new__(_QueueHandler)
-    logging.Handler.__init__(hh)
-    hh.queue = RaisingQueue()
-    rec = logging.LogRecord("a", logging.INFO, "f", 1, "msg", (), None)
-    hh.emit(rec)
 
 
 def test_events_cancelled_before_report() -> None:
@@ -275,27 +208,6 @@ def test_unique_name_no_conflict() -> None:
     from autoclip.core.io import unique_name as _unique_name
 
     assert _unique_name("bar", set()) == "bar"
-
-
-def test_window_drain_exists_false2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("tkinter")
-    import os
-    import sys
-
-    if sys.platform == "win32":
-        pytest.skip("real Tk app flaky on Windows CI; covered headless")
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("win32", "darwin")):
-        pytest.skip("no display for a window")
-    from autoclip.app.window import AutoclipApp
-
-    app = AutoclipApp(tmp_path / "x.json")
-    monkeypatch.setattr(app, "winfo_exists", lambda: False)
-    try:
-        app._drain_log()
-    finally:
-        # avoid after callback errors
-        with contextlib.suppress(Exception):
-            app.destroy()
 
 
 def test_cli_main_download_only_flag(media: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

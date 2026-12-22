@@ -8,8 +8,20 @@ deduplication cannot drift apart. They stay private to the engine: nothing here 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+
+def split_csv(values: str | Sequence[str]) -> list[str]:
+    """A comma (or newline) separated field as a list of trimmed, non-empty items.
+
+    One definition for the form, the command line and the server, so the three cannot drift.
+    A sequence (a repeated command-line option) is joined first, so ``["a,b", "c"]`` gives
+    ``["a", "b", "c"]`` exactly like the single string ``"a,b,c"``.
+    """
+    text = values if isinstance(values, str) else ",".join(str(item) for item in values)
+    return [part.strip() for part in text.replace("\n", ",").split(",") if part.strip()]
 
 
 def read_json(path: Path) -> dict[str, Any]:

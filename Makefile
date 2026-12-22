@@ -63,7 +63,7 @@ format-check:
 	ruff format --check .
 
 mypy:
-	mypy autoclip tests tools
+	mypy autoclip mobile tests tools
 
 vulture:
 	vulture

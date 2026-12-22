@@ -34,6 +34,7 @@ pytest.importorskip("fastapi")
 ws_client = pytest.importorskip("websockets.sync.client")
 
 from autoclip.core.media import probe  # noqa: E402
+from autoclip_mobile.api import Client, ServerError  # noqa: E402
 
 from ..support import Media  # noqa: E402
 
@@ -309,3 +310,31 @@ def test_server_renders_an_uploaded_video(live_server: LiveServer, media: Media,
     assert not (live_server.output_dir / "jobs" / job_id / "out").exists()
     leftovers = live_server.output_dir / "jobs" / job_id
     assert not leftovers.exists() or not any(leftovers.iterdir())
+
+
+def test_the_mobile_client_round_trip(live_server: LiveServer, media: Media, tmp_path: Path) -> None:
+    """The thin client's whole journey: submit -> poll -> download -> delete against the real server."""
+    client = Client(live_server.base_url)
+    config = {"clips": {"preset": "shorts", "scenes": "best", "ranges": ["00:00:04-00:00:10"]}}
+    job_id = client.submit(media.video, config)
+
+    deadline = time.monotonic() + JOB_TIMEOUT
+    status = client.status(job_id)
+    while not status.finished:
+        assert time.monotonic() < deadline, f"job {job_id} still {status.state} after {JOB_TIMEOUT:.0f}s"
+        time.sleep(0.25)
+        status = client.status(job_id)
+    assert status.state == "completed", status
+    assert status.error is None, status
+    assert status.outputs and all(name for name in status.outputs), status
+
+    archive = client.download(job_id, tmp_path / "results.zip")
+    with zipfile.ZipFile(archive) as zf:
+        names = zf.namelist()
+    assert any(name.endswith(".mp4") for name in names), names
+    assert any(name.endswith("clips.json") for name in names), names
+
+    client.delete(job_id)
+    with pytest.raises(ServerError) as error:
+        client.status(job_id)
+    assert error.value.status == 404

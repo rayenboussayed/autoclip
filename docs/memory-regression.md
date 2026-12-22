@@ -59,3 +59,9 @@ measured value on this machine; a budget that starts flapping is a bug in the me
 - The tree RSS counts children reparented to init as zero if they are reaped before the poll; ffprobe
   and ffmpeg children are short-lived but the poll is tight enough in practice.
 - It is calibrated on Linux only; macOS/Windows runners skip the suite.
+- The budgets assume the calibration box's engine-derived tier (`medium`). A machine that derives a
+  higher tier (`quality=high`, `mode=performance` - e.g. 18 cores and 14+ GB free) peaks at
+  ~2.0-2.3 GB on M1/M3/M4/M5 and exceeds them by ~2x. Measured 2026-12-21: the same four cases fail
+  identically on the parent commit (2016/2026/2035/2331 MB) and on the following one
+  (2054/2018/2032/2245 MB), so this is the environment, not a regression; the budgets were
+  deliberately not changed.

@@ -15,18 +15,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["tkinterdnd2>=0.7"]
+gui = ["PySide6-Essentials>=6.12.1,<6.13"]
 denoise = ["noisereduce>=3.0"]
 enhance = ["sherpa-onnx>=2.0.4,<3"]
 server = ["fastapi>=0.115", "uvicorn[standard]>=0.56", "jinja2>=3.1", "python-multipart>=0.0.9", "pydantic-settings>=2.4", "opentelemetry-api>=1.26", "opentelemetry-sdk>=1.26", "opentelemetry-instrumentation-fastapi>=0.47b0", "opentelemetry-exporter-otlp>=1.26", "aiofiles>=23"]
 ai = ["ollama>=0.4", "torch>=2.6", "diffusers>=0.40"]
-dev = ["pytest>=9,<10", "pytest-cov>=7,<8", "mypy>=2.4.0,<2.5", "ruff>=0.17.3,<0.18", "vulture>=2.14", "deptry>=0.20", "ollama>=0.4", "noisereduce>=3.0", "sherpa-onnx>=2.0.4,<3", "fastapi>=0.115", "uvicorn[standard]>=0.56", "websockets>=13", "jinja2>=3.1", "python-multipart>=0.0.9", "pydantic-settings>=2.4", "opentelemetry-api>=1.26", "opentelemetry-sdk>=1.26", "opentelemetry-instrumentation-fastapi>=0.47b0", "opentelemetry-exporter-otlp>=1.26", "aiofiles>=23", "httpx>=0.29", "tkinterdnd2>=0.7"]
+dev = ["pytest>=9,<10", "pytest-cov>=7,<8", "mypy>=2.4.0,<2.5", "ruff>=0.17.3,<0.18", "vulture>=2.14", "deptry>=0.20", "ollama>=0.4", "noisereduce>=3.0", "sherpa-onnx>=2.0.4,<3", "fastapi>=0.115", "uvicorn[standard]>=0.56", "websockets>=13", "jinja2>=3.1", "python-multipart>=0.0.9", "pydantic-settings>=2.4", "opentelemetry-api>=1.26", "opentelemetry-sdk>=1.26", "opentelemetry-instrumentation-fastapi>=0.47b0", "opentelemetry-exporter-otlp>=1.26", "aiofiles>=23", "httpx>=0.29", "PySide6-Essentials>=6.12.1,<6.13", "pytest-qt>=4.5,<5"]
 
 [project.scripts]
 autoclip = "autoclip.cli:main"
 
 [tool.setuptools]
-packages = ["autoclip", "autoclip.core", "autoclip.core.derive", "autoclip.core.download", "autoclip.core.transcript", "autoclip.cli", "autoclip.app", "autoclip.server", "autoclip.server.routers"]
+packages = ["autoclip", "autoclip.core", "autoclip.core.derive", "autoclip.core.download", "autoclip.core.transcript", "autoclip.cli", "autoclip.app", "autoclip.app.qt", "autoclip.server", "autoclip.server.routers"]
 
 [tool.setuptools.package-data]
 "autoclip.server" = ["templates/*.html"]
@@ -41,6 +41,11 @@ extend-exclude = [".agents"]
 select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "PL"]
 ignore = ["S101", "S603", "PLR0913", "PLR0917", "PLR0911", "PLR0912", "PLR0915", "PLR2004", "PLC0415"]
 
+[tool.ruff.lint.isort]
+# the mobile thin client lives under mobile/ (deployed without the engine), so ruff cannot
+# infer it as first-party from the repository root
+known-first-party = ["autoclip", "autoclip_mobile"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "PLR", "RUF", "E501"]
 
@@ -48,9 +53,13 @@ ignore = ["S101", "S603", "PLR0913", "PLR0917", "PLR0911", "PLR0912", "PLR0915",
 python_version = "3.12"
 strict = true
 ignore_missing_imports = true
+# the mobile thin client lives outside the package (it is deployed without the engine)
+mypy_path = "mobile"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the mobile thin client lives outside the package (it deploys without the engine)
+pythonpath = ["mobile"]
 markers = [
     "integration: cross-component checks in tests/integration (offline; runs by default, selectable with -m integration)",
     "network: talks to the real internet (skipped unless AUTOCLIP_NETWORK_TESTS=1 or AUTOCLIP_E2E_TESTS=1)",
@@ -58,13 +67,13 @@ markers = [
     "memory: memory-regression budgets (skipped unless AUTOCLIP_MEMORY_TESTS=1 on Linux)",
     "perf: report-only performance smoke checks over fixed fixtures (skipped unless AUTOCLIP_PERF_TESTS=1)",
 ]
-# Capture at the Python level, not the fd level: pytest's default fd capture replaces the standard OS
-# handles, and on Windows that intermittently breaks Tcl's file-channel reads ("couldn't read file
-# .../init.tcl: No error"), failing the desktop-app tests at random. Nothing here asserts on output
-# written straight to a file descriptor, so sys capture loses nothing.
+# Capture at the Python level, not the fd level. This was required by the old Tk desktop app:
+# pytest's default fd capture replaced the standard OS handles and intermittently broke Tcl's
+# file-channel reads on Windows. The app is Qt now (no Tcl), but nothing here asserts on output
+# written straight to a file descriptor, so sys capture stays lossless and harmless.
 # Keep the 100% thresholds from the JavaScript setup mirrored here, even though pytest
 # checks the gate before the coverage report is written on a full run.
-addopts = "-q --capture=sys --cov=autoclip --cov-report=term --cov-report=term-missing --cov-report=json --cov-fail-under=100"
+addopts = "-q --capture=sys --cov=autoclip --cov=mobile/autoclip_mobile --cov-report=term --cov-report=term-missing --cov-report=json --cov-fail-under=100"
 filterwarnings = [
   "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning:moviepy.video.io.ffmpeg_reader",
   "error::DeprecationWarning:autoclip",
@@ -102,7 +111,9 @@ ignore_names = ["nbytes"]
 [tool.deptry]
 optional_dependencies_dev_groups = ["dev"]
 extend_exclude = ["tools"]
-per_rule_ignores = { DEP001 = ["ctranslate2", "imageio_ffmpeg"], DEP003 = ["ctranslate2", "imageio_ffmpeg"], DEP002 = ["jinja2", "python-multipart", "aiofiles", "websockets", "tkinterdnd2"] }
+# the mobile thin client is local source under mobile/, not a third-party distribution
+known_first_party = ["autoclip_mobile"]
+per_rule_ignores = { DEP001 = ["ctranslate2", "imageio_ffmpeg"], DEP003 = ["ctranslate2", "imageio_ffmpeg"], DEP002 = ["jinja2", "python-multipart", "aiofiles", "websockets"] }
 
 [tool.deptry.package_module_name_map]
 Pillow = "PIL"
@@ -114,7 +125,7 @@ fonttools = "fontTools"
 ctranslate2 = "ctranslate2"
 "imageio-ffmpeg" = "imageio_ffmpeg"
 noisereduce = "noisereduce"
-"tkinterdnd2" = "tkinterdnd2"
+"PySide6-Essentials" = "PySide6"
 websockets = "websockets"
 "opentelemetry-api" = "opentelemetry"
 "opentelemetry-sdk" = "opentelemetry"
