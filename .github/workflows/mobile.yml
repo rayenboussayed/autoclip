@@ -54,7 +54,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git zip unzip autoconf automake libtool pkg-config zlib1g-dev libncurses-dev \
+            git zip unzip autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses-dev \
             libtinfo6 cmake libffi-dev libssl-dev autopoint gettext
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           # one newline-terminated "y" per license prompt: `yes |` would die with SIGPIPE

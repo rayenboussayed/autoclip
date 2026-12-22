@@ -82,7 +82,9 @@ command line instead.
 
 - Host: Ubuntu. Needs JDK 17 (python-for-android's requirement), the Android SDK and **NDK r28c**
   (`28.2.13676358`) - the first NDK whose Clang defaults to 16 KB page-aligned segments, which
-  Android 15+ requires. The `ubuntu-24.04` runner image supplies the SDK (`platform-tools`,
+  Android 15+ requires - plus the autotools host packages p4a's recipes use (`autoconf`,
+  `automake`, `libtool`, `libltdl-dev`, which defines the `LT_SYS_SYMBOL_USCORE` macro libffi
+  needs). The `ubuntu-24.04` runner image supplies the SDK (`platform-tools`,
   `platforms;android-35`, `build-tools;35.0.0`); the workflow installs and pins only the NDK.
 - The build runs in two phases. `pyside6-android-deploy --init` only generates the
   deployment files (`buildozer.spec`, jars, recipes); the workflow then pins
