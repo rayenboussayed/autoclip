@@ -6,6 +6,8 @@ release mentions the source tag/commit for traceability.
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-22 10:38:53 UTC (commit `8784252`)
+
 ### Added
 
 - The desktop app is built with Qt for Python (PySide6-Essentials, Qt Widgets): `autoclip/app/qt/` holds the bootstrap (application + exception hook), the widget-free `AppController` (values, config I/O, run state), the generated form, the log view with a thread bridge, the searchable option reference and the main window.
